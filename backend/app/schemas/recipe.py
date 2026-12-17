@@ -11,7 +11,7 @@ from app.schemas.evidence import EvidenceCreate, EvidenceRead
 class RecipeStepCreate(ORMModel):
     position: int = Field(ge=1)
     instruction: str = Field(min_length=1)
-    timestamp_seconds: int | None = Field(default=None, ge=0)
+    timestamp_seconds: float | None = Field(default=None, ge=0)
     evidence: list[EvidenceCreate] = Field(default_factory=list)
 
 
@@ -20,7 +20,7 @@ class RecipeStepRead(ORMModel):
     recipe_id: str
     position: int
     instruction: str
-    timestamp_seconds: int | None
+    timestamp_seconds: float | None
     created_at: datetime
     evidence: list[EvidenceRead] = Field(default_factory=list)
 

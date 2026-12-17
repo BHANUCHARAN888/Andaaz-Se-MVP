@@ -1,6 +1,6 @@
-# Andaaz Se backend — Phases 1–4
+# Andaaz Se backend — Phases 1–5
 
-FastAPI backend for local video storage/preprocessing and optional Amazon Transcribe and Amazon Bedrock visual understanding. Phases 3 and 4 persist actual transcript and frame observations. This backend does not implement speech-action alignment, recipe generation, Strands Agents, or frontend integration.
+FastAPI backend for local video storage/preprocessing and optional Amazon Transcribe, Amazon Bedrock visual understanding, and Strands-based speech-action alignment and recipe generation. Phase 5 produces evidence-grounded recipes from completed transcript and visual-analysis records.
 
 ## Windows PowerShell setup
 
@@ -167,3 +167,38 @@ AWS clients are mocked in tests; test runs require neither AWS credentials nor r
 ## Real AWS test
 
 After installing/configuring AWS CLI credentials, creating the same-region bucket, setting local `.env`, and granting the required narrowly scoped IAM/bucket access, start the backend and run the upload → local job → transcription API flow above with a short speech video. This makes real S3 uploads and may incur S3 storage and Amazon Transcribe usage charges. Poll the transcription endpoint and verify transcript timestamps and detected languages. No real AWS transcription was run as part of this code change.
+
+## Phase 5: Strands speech-action alignment and recipe generation
+
+Phase 5 uses one Strands Agents SDK Python agent backed by Amazon Bedrock to align already-persisted timestamped transcript segments with completed frame observations and return a validated Pydantic recipe draft. It does not inspect video directly, call AWS at application startup, or synthesize missing evidence. The agent can only run when both Phase 3 transcription and Phase 4 visual analysis have completed.
+
+### Configuration and AWS setup
+
+Install the project dependencies (including `strands-agents`) in the backend virtual environment, configure AWS credentials with the standard AWS SDK provider chain, then configure `AWS_REGION` and a Bedrock model/profile ID available to that region. `AWS_RECIPE_MODEL_ID` optionally selects the recipe agent model and defaults to `AWS_BEDROCK_MODEL_ID` (Nova Lite). The role needs `bedrock:InvokeModel` access to the configured model/profile and its foundation model resources. No AWS credentials belong in `.env` or source code. The same region/account model access requirements as Phase 4 apply.
+
+### Generate and inspect
+
+Only start after preprocessing, transcription, and visual analysis report `completed`:
+
+```powershell
+$generation = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/jobs/$($job.id)/recipe-generation" -ContentType 'application/json' -Body '{}'
+Invoke-RestMethod "http://127.0.0.1:8000/api/jobs/$($job.id)/recipe-generation"
+```
+
+The POST queues a background run and persists `queued`, `processing`, `completed`, or `failed`. GET returns generation status and, on success, the persisted recipe, ordered steps, and evidence. Duplicate POSTs return the existing generation; only a failed run can be retried with `{"retry":true}`. Transcript/visual prerequisites and Bedrock region configuration are checked before queueing.
+
+### Grounding and limits
+
+The Pydantic agent output requires ordered steps and explicit evidence references (`speech:N` and `visual:N`). The backend rejects unknown or duplicate references and persists exact source phrases, observation text, timestamps, evidence types, confidence values, and source IDs. Ingredient names absent from their cited evidence cause safe generation failure. A quantity is kept only when the exact quantity phrase occurs in cited evidence; unsupported or missing quantities are saved as `Ask the cook`. This cannot guarantee that every natural-language instruction is semantically entailed by its sources: review generated steps, especially where speech and visuals conflict. The model's confidence is an uncalibrated estimate. Failed/malformed output is persisted and can be retried.
+
+Recipe ingredients and step evidence fields were added additively to the existing SQLite schema; no tables or data are dropped. The new `recipe_generations` table records run status. API schema: `app/schemas/recipe_generation.py`; replaceable agent invocation: `app/agents/recipe_agent.py`; evidence checks/materialization: `app/services/recipe_generation_service.py`; worker: `app/workers/recipe_generation.py`.
+
+### Tests
+
+Run the full suite from `backend` with:
+
+```powershell
+python -m pytest -q
+```
+
+Tests mock the Strands agent and do not call Bedrock or require AWS credentials. A real run requires valid Bedrock access and may incur model charges. Strands structured output uses a Pydantic model schema; if the selected Bedrock model does not support its tool-based structured output, the generation is recorded as failed and can be retried with a compatible model.

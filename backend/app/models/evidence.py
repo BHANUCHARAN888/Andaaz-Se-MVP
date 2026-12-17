@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 from uuid import uuid4
 
-from sqlalchemy import DateTime, Enum as SqlEnum, ForeignKey, Integer, String, Text, func
+from sqlalchemy import DateTime, Enum as SqlEnum, ForeignKey, Float, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -26,7 +26,9 @@ class Evidence(Base):
         SqlEnum(EvidenceType, native_enum=False), nullable=False
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    timestamp_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    timestamp_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source_reference: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

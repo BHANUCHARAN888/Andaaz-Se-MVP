@@ -51,6 +51,7 @@ class Settings:
     aws_bedrock_max_image_dimension: int = 1280
     aws_bedrock_min_frame_gap_seconds: float = 1.0
     aws_bedrock_duplicate_threshold: float = 0.012
+    aws_recipe_model_id: str = "apac.amazon.nova-lite-v1:0"
     frame_interval_seconds: float = 5.0
     max_sampled_frames: int = 120
     cors_origins: tuple[str, ...] = (
@@ -87,6 +88,7 @@ class Settings:
             aws_bedrock_max_image_dimension=int(values.get("AWS_BEDROCK_MAX_IMAGE_DIMENSION", defaults.aws_bedrock_max_image_dimension)),
             aws_bedrock_min_frame_gap_seconds=float(values.get("AWS_BEDROCK_MIN_FRAME_GAP_SECONDS", defaults.aws_bedrock_min_frame_gap_seconds)),
             aws_bedrock_duplicate_threshold=float(values.get("AWS_BEDROCK_DUPLICATE_THRESHOLD", defaults.aws_bedrock_duplicate_threshold)),
+            aws_recipe_model_id=values.get("AWS_RECIPE_MODEL_ID", values.get("AWS_BEDROCK_MODEL_ID", defaults.aws_recipe_model_id)).strip(),
             frame_interval_seconds=float(values.get("FRAME_INTERVAL_SECONDS", defaults.frame_interval_seconds)),
             max_sampled_frames=int(values.get("MAX_SAMPLED_FRAMES", defaults.max_sampled_frames)),
             cors_origins=_csv_values(

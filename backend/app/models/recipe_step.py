@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Float, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -18,7 +18,11 @@ class RecipeStep(Base):
     )
     position: Mapped[int] = mapped_column(Integer, nullable=False)
     instruction: Mapped[str] = mapped_column(Text, nullable=False)
-    timestamp_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    timestamp_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    spoken_phrase: Mapped[str | None] = mapped_column(Text, nullable=True)
+    visual_cue: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confidence: Mapped[float | None] = mapped_column(nullable=True)
+    uncertainty: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

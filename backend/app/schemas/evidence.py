@@ -16,7 +16,7 @@ class EvidenceTypeSchema(str, Enum):
 class EvidenceCreate(ORMModel):
     evidence_type: EvidenceTypeSchema
     content: str = Field(min_length=1)
-    timestamp_seconds: int | None = Field(default=None, ge=0)
+    timestamp_seconds: float | None = Field(default=None, ge=0)
 
 
 class EvidenceRead(EvidenceCreate):
