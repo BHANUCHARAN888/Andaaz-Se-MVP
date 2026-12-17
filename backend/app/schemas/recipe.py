@@ -1,0 +1,48 @@
+"""Recipe and recipe-step schemas."""
+
+from datetime import datetime
+
+from pydantic import Field
+
+from app.schemas.common import ORMModel
+from app.schemas.evidence import EvidenceCreate, EvidenceRead
+
+
+class RecipeStepCreate(ORMModel):
+    position: int = Field(ge=1)
+    instruction: str = Field(min_length=1)
+    timestamp_seconds: int | None = Field(default=None, ge=0)
+    evidence: list[EvidenceCreate] = Field(default_factory=list)
+
+
+class RecipeStepRead(ORMModel):
+    id: str
+    recipe_id: str
+    position: int
+    instruction: str
+    timestamp_seconds: int | None
+    created_at: datetime
+    evidence: list[EvidenceRead] = Field(default_factory=list)
+
+
+class RecipeCreate(ORMModel):
+    job_id: str | None = None
+    guest_id: int | None = None
+    title: str = Field(min_length=1, max_length=200)
+    cook_name: str | None = Field(default=None, max_length=120)
+    description: str | None = None
+    language: str = Field(default="English", max_length=40)
+    steps: list[RecipeStepCreate] = Field(default_factory=list)
+
+
+class RecipeRead(ORMModel):
+    id: str
+    job_id: str | None
+    guest_id: int | None
+    title: str
+    cook_name: str | None
+    description: str | None
+    language: str
+    created_at: datetime
+    updated_at: datetime
+    steps: list[RecipeStepRead] = Field(default_factory=list)
