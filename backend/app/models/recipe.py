@@ -34,3 +34,7 @@ class Recipe(Base):
     steps: Mapped[list["RecipeStep"]] = relationship(
         back_populates="recipe", cascade="all, delete-orphan", order_by="RecipeStep.position"
     )
+
+    @property
+    def guest_public_id(self) -> str | None:
+        return self.guest.public_id if self.guest else None

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.database.session import get_session
 from app.models.job import Job
+from app.models.pipeline_run import PipelineRun
 from app.models.visual_analysis import VisualAnalysis
 from app.schemas.visual_analysis import VisualAnalysisRead, VisualAnalysisRequest
 from app.services.visual_analysis_service import BedrockConfigurationError, validate_bedrock_settings
@@ -22,6 +23,8 @@ def start_visual_analysis(job_id: str, request: Request, payload: VisualAnalysis
         raise HTTPException(404, "Processing job was not found")
     if job.status != "completed":
         raise HTTPException(409, "Local media preprocessing must complete before visual analysis")
+    if db.query(PipelineRun).filter(PipelineRun.job_id == job_id, PipelineRun.status.in_(("queued", "processing"))).first():
+        raise HTTPException(409, "The processing pipeline is active; manage retries through its endpoint")
     if not (job.result or {}).get("frames"):
         raise HTTPException(409, "This job has no sampled frames; rerun local preprocessing")
     settings: Settings = request.app.state.settings

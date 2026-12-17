@@ -27,8 +27,16 @@ class UploadCreate(ORMModel):
     storage_path: str = Field(min_length=1, max_length=1024)
 
 
-class UploadRead(UploadCreate):
+class UploadRead(ORMModel):
     id: str
+    guest_id: str | None = Field(default=None, validation_alias="guest_public_id")
+    filename: str
+    content_type: str
+    size_bytes: int
+    duration_seconds: float | None
+    width_px: int | None
+    height_px: int | None
+    frame_rate: float | None
     status: UploadStatusSchema
     created_at: datetime
     updated_at: datetime

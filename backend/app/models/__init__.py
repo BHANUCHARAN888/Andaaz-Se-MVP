@@ -9,5 +9,6 @@ from app.models.upload import Upload
 from app.models.transcript import Transcript
 from app.models.visual_analysis import VisualAnalysis
 from app.models.recipe_generation import RecipeGeneration
+from app.models.pipeline_run import PipelineRun
 
-__all__ = ["Evidence", "Guest", "Job", "Recipe", "RecipeStep", "Upload", "Transcript", "VisualAnalysis", "RecipeGeneration"]
+__all__ = ["Evidence", "Guest", "Job", "Recipe", "RecipeStep", "Upload", "Transcript", "VisualAnalysis", "RecipeGeneration", "PipelineRun"]

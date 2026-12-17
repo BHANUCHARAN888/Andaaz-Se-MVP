@@ -12,5 +12,5 @@ class GuestCreate(ORMModel):
 
 
 class GuestRead(GuestCreate):
-    id: int
+    id: str = Field(validation_alias="public_id")
     created_at: datetime

@@ -1,5 +1,6 @@
 """Background Bedrock analysis over already-sampled Phase 2 frames."""
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
@@ -12,6 +13,9 @@ from app.services.visual_analysis_service import (
     select_frames,
     validate_bedrock_settings,
 )
+from app.services.errors import public_error
+
+logger = logging.getLogger(__name__)
 
 
 def _now():
@@ -22,7 +26,7 @@ def _fail(db: Session, analysis_id: str, message: str) -> None:
     analysis = db.get(VisualAnalysis, analysis_id)
     if analysis:
         analysis.status = "failed"
-        analysis.error_details = message[:2000]
+        analysis.error_details = public_error(message, 2000)
         analysis.completed_at = _now()
         analysis.updated_at = _now()
         db.commit()
@@ -88,5 +92,6 @@ def run_visual_analysis(analysis_id: str, session_factory: sessionmaker[Session]
             analysis.updated_at = _now()
             db.commit()
         except Exception as exc:
+            logger.exception("Visual analysis failed for record %s", analysis_id)
             db.rollback()
-            _fail(db, analysis_id, str(exc) or exc.__class__.__name__)
+            _fail(db, analysis_id, public_error(str(exc) or exc.__class__.__name__))

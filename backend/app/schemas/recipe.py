@@ -21,6 +21,10 @@ class RecipeStepRead(ORMModel):
     position: int
     instruction: str
     timestamp_seconds: float | None
+    spoken_phrase: str | None = None
+    visual_cue: str | None = None
+    confidence: float | None = None
+    uncertainty: str | None = None
     created_at: datetime
     evidence: list[EvidenceRead] = Field(default_factory=list)
 
@@ -35,14 +39,21 @@ class RecipeCreate(ORMModel):
     steps: list[RecipeStepCreate] = Field(default_factory=list)
 
 
+class IngredientRead(ORMModel):
+    name: str
+    quantity_text: str
+    quantity_known: bool
+
+
 class RecipeRead(ORMModel):
     id: str
     job_id: str | None
-    guest_id: int | None
+    guest_id: str | None = Field(default=None, validation_alias="guest_public_id")
     title: str
     cook_name: str | None
     description: str | None
     language: str
+    ingredients: list[IngredientRead] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     steps: list[RecipeStepRead] = Field(default_factory=list)

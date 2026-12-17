@@ -44,3 +44,7 @@ class Upload(Base):
 
     guest: Mapped["Guest | None"] = relationship(back_populates="uploads")
     jobs: Mapped[list["Job"]] = relationship(back_populates="upload")
+
+    @property
+    def guest_public_id(self) -> str | None:
+        return self.guest.public_id if self.guest else None

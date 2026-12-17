@@ -1,6 +1,7 @@
 """Background S3 upload, Transcribe polling, and transcript persistence."""
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -10,6 +11,9 @@ from app.models.transcript import Transcript
 from app.services.aws_clients import create_clients
 from app.services.aws_storage_service import upload_audio
 from app.services.transcribe_service import validate_transcription_settings, start_batch_job, parse_transcript
+from app.services.errors import public_error
+
+logger = logging.getLogger(__name__)
 
 
 def _now():
@@ -20,7 +24,7 @@ def _fail(session: Session, transcript_id: str, message: str) -> None:
     transcript = session.get(Transcript, transcript_id)
     if transcript:
         transcript.status = "failed"
-        transcript.error_details = message[:2000]
+        transcript.error_details = public_error(message, 2000)
         transcript.completed_at = _now()
         transcript.updated_at = _now()
         session.commit()
@@ -90,5 +94,6 @@ def run_transcription(transcript_id: str, session_factory: sessionmaker[Session]
                 time.sleep(min(settings.transcribe_poll_interval_seconds, max(0, deadline - time.monotonic())))
             raise TimeoutError("Amazon Transcribe did not finish before the configured timeout")
         except Exception as exc:
+            logger.exception("Transcription failed for record %s", transcript_id)
             db.rollback()
-            _fail(db, transcript_id, str(exc) or exc.__class__.__name__)
+            _fail(db, transcript_id, public_error(str(exc) or exc.__class__.__name__, 2000))

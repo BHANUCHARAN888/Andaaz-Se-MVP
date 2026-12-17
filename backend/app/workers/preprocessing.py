@@ -1,5 +1,6 @@
 """Local preprocessing worker. No transcription or recipe generation occurs here."""
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
@@ -8,6 +9,9 @@ from app.models.upload import Upload, UploadStatus
 from app.services.video_service import probe_video
 from app.services.audio_service import extract_audio
 from app.services.frame_service import sample_frames
+from app.services.errors import public_error
+
+logger = logging.getLogger(__name__)
 
 def _status(job: Job, value: JobStatus) -> None:
     job.status=value.value
@@ -16,7 +20,7 @@ def _status(job: Job, value: JobStatus) -> None:
 def run_preprocessing(job_id: str, session_factory: sessionmaker[Session], settings: Settings) -> None:
     with session_factory() as db:
         job=db.get(Job,job_id)
-        if not job: return
+        if not job or job.status != JobStatus.QUEUED.value: return
         upload=db.get(Upload,job.upload_id)
         if not upload:
             job.status=JobStatus.FAILED.value; job.error_message="Associated upload is missing"; job.completed_at=datetime.now(timezone.utc); db.commit(); return
@@ -34,9 +38,10 @@ def run_preprocessing(job_id: str, session_factory: sessionmaker[Session], setti
             job.result={"preprocessing_only":True,"audio_extracted":audio is not None,"audio_path":str(audio) if audio else None,"frames":[{"timestamp_seconds":f.timestamp_seconds,"path":f.path} for f in frames],"video":{"duration_seconds":metadata.duration_seconds,"width":metadata.width,"height":metadata.height,"frame_rate":metadata.frame_rate,"has_audio":metadata.has_audio},"notice":"Local media preprocessing complete. No transcription or recipe generation was performed."}
             job.status=JobStatus.COMPLETED.value; upload.status=UploadStatus.COMPLETE; job.completed_at=datetime.now(timezone.utc); db.commit()
         except Exception as exc:
+            logger.exception("Local preprocessing failed for job %s", job_id)
             db.rollback()
             job=db.get(Job,job_id); upload=db.get(Upload,job.upload_id) if job else None
             if job:
-                job.status=JobStatus.FAILED.value; job.error_message=str(exc)[:1000]; job.completed_at=datetime.now(timezone.utc)
+                job.status=JobStatus.FAILED.value; job.error_message=public_error(str(exc)); job.completed_at=datetime.now(timezone.utc)
             if upload: upload.status=UploadStatus.FAILED
             db.commit()

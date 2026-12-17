@@ -1,6 +1,6 @@
-# Andaaz Se backend — Phases 1–5
+# Andaaz Se backend — Phases 1–6
 
-FastAPI backend for local video storage/preprocessing and optional Amazon Transcribe, Amazon Bedrock visual understanding, and Strands-based speech-action alignment and recipe generation. Phase 5 produces evidence-grounded recipes from completed transcript and visual-analysis records.
+FastAPI backend for local video storage/preprocessing and optional Amazon Transcribe, Amazon Bedrock visual understanding, and Strands-based speech-action alignment and recipe generation. Phase 6 adds ordered pipeline orchestration and guest-scoped recipe retrieval.
 
 ## Windows PowerShell setup
 
@@ -25,7 +25,7 @@ Base URL is `http://127.0.0.1:8000/api`; interactive API docs are at `http://127
 
 ## Phase 2 upload and local preprocessing
 
-`POST /api/uploads` accepts multipart `file` and optional `guest_id`. Supported types are MP4, MOV, and WebM. Maximum size defaults to 500 MiB (`MAX_UPLOAD_BYTES`). A missing guest ID creates a local anonymous guest. Example:
+`POST /api/uploads` accepts multipart `file` and optional opaque UUID `guest_id`. Supported types are MP4, MOV, and WebM. Maximum size defaults to 500 MiB (`MAX_UPLOAD_BYTES`). If omitted, an anonymous guest is created and its ID is returned. The local storage path is never returned by the API.
 
 ```powershell
 curl.exe -X POST http://127.0.0.1:8000/api/uploads -F "file=@C:\videos\halwa.mp4;type=video/mp4"
@@ -34,12 +34,13 @@ curl.exe -X POST http://127.0.0.1:8000/api/uploads -F "file=@C:\videos\halwa.mp4
 Create a local preprocessing job and poll it:
 
 ```powershell
-$upload = curl.exe -s -X POST http://127.0.0.1:8000/api/uploads -F "file=@C:\videos\halwa.mp4;type=video/mp4" | ConvertFrom-Json
-$job = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/jobs -ContentType 'application/json' -Body (@{ upload_id = $upload.id } | ConvertTo-Json)
-Invoke-RestMethod "http://127.0.0.1:8000/api/jobs/$($job.id)"
+$guest = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/guests -ContentType 'application/json' -Body '{}'
+$upload = curl.exe -s -X POST http://127.0.0.1:8000/api/uploads -F "file=@C:\videos\halwa.mp4;type=video/mp4" -F "guest_id=$($guest.id)" | ConvertFrom-Json
+$job = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/jobs -ContentType 'application/json' -Body (@{ upload_id = $upload.id; guest_id = $guest.id } | ConvertTo-Json)
+Invoke-RestMethod "http://127.0.0.1:8000/api/jobs/$($job.id)?guest_id=$($guest.id)"
 ```
 
-Wait until the job response has status `completed`. The local job result includes the extracted WAV path (if the video contains audio) and sampled frame timestamps. Phase 2 continues to work with all AWS settings unset.
+Wait until the job response has status `completed`. The API returns local preprocessing status, video metadata and sampled frame timestamps; private WAV and frame paths remain server-side. Phase 2 continues to work with all AWS settings unset.
 
 ## Phase 3: Amazon Transcribe
 
@@ -181,8 +182,8 @@ Install the project dependencies (including `strands-agents`) in the backend vir
 Only start after preprocessing, transcription, and visual analysis report `completed`:
 
 ```powershell
-$generation = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/jobs/$($job.id)/recipe-generation" -ContentType 'application/json' -Body '{}'
-Invoke-RestMethod "http://127.0.0.1:8000/api/jobs/$($job.id)/recipe-generation"
+$generation = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/jobs/$($job.id)/recipe-generation?guest_id=$($guest.id)" -ContentType 'application/json' -Body '{}'
+Invoke-RestMethod "http://127.0.0.1:8000/api/jobs/$($job.id)/recipe-generation?guest_id=$($guest.id)"
 ```
 
 The POST queues a background run and persists `queued`, `processing`, `completed`, or `failed`. GET returns generation status and, on success, the persisted recipe, ordered steps, and evidence. Duplicate POSTs return the existing generation; only a failed run can be retried with `{"retry":true}`. Transcript/visual prerequisites and Bedrock region configuration are checked before queueing.
@@ -202,3 +203,87 @@ python -m pytest -q
 ```
 
 Tests mock the Strands agent and do not call Bedrock or require AWS credentials. A real run requires valid Bedrock access and may incur model charges. Strands structured output uses a Pydantic model schema; if the selected Bedrock model does not support its tool-based structured output, the generation is recorded as failed and can be retried with a compatible model.
+
+## Phase 6: end-to-end orchestration and frontend API
+
+### Architecture and lifecycle
+
+`app/api/routes/` contains thin FastAPI handlers; `app/services/` handles media, AWS request preparation and evidence validation; `app/workers/` runs local media and downstream jobs in a small in-process `ThreadPoolExecutor`. SQLAlchemy models in `app/models/` persist guests, uploads, jobs, transcripts, visual analyses, pipeline runs, generated recipes, ordered steps, and evidence. Schemas in `app/schemas/` define the public payloads. SQLite tables are created at local development startup and legacy schema additions are applied without dropping existing rows. Missing public guest UUIDs on older guest records are backfilled additively.
+
+The one-call pipeline is:
+
+1. `POST /api/guests` returns a stable opaque guest UUID. Keep it in the frontend and send it with later requests.
+2. `POST /api/uploads` stores the multipart video and associates it with that guest.
+3. `POST /api/jobs` creates or returns the existing job for that upload. Local preprocessing extracts audio and samples timestamped frames.
+4. `POST /api/jobs/{job_id}/pipeline` queues transcription, visual analysis, then recipe generation, in that order.
+5. Poll `GET /api/jobs/{job_id}/pipeline?guest_id=...`. On completion it returns `recipe_id`; fetch the actual recipe using the guest-scoped recipe API.
+
+The pipeline reuses completed stage results. It stops and records `failed_stage` on the first failed stage. Retry a failed pipeline by POSTing `{"guest_id":"...","retry":true}`; previously completed stages are skipped. Existing individual stage endpoints remain available for debugging and use outside an active pipeline, with their own failed-run retry flags. Individual stage requests conflict while orchestration is active.
+
+### Endpoint reference
+
+All paths below are prefixed by `/api`. Validation errors use FastAPI's `422` response; missing records or records outside the guest scope return `404`; prerequisite/state conflicts return `409`; missing AWS configuration returns `503`.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /` and `GET /health` | API metadata and health |
+| `POST /guests` / `GET /guests/{guest_id}` | Create or validate a guest UUID |
+| `POST /uploads` | Multipart video upload; optional form field `guest_id` |
+| `POST /jobs` / `GET /jobs/{job_id}` | Create/idempotently return and poll preprocessing; optional guest UUID query on GET |
+| `POST /jobs/{job_id}/retry` | Retry failed local preprocessing; JSON body requires `guest_id` |
+| `POST`, `GET /jobs/{job_id}/transcription` | Queue/poll transcription; POST body `{"retry":true}` retries a failure |
+| `POST`, `GET /jobs/{job_id}/visual-analysis` | Queue/poll visual analysis; POST body `{"retry":true}` retries a failure |
+| `POST`, `GET /jobs/{job_id}/recipe-generation` | Queue/poll recipe generation; both require `guest_id` query; POST may include `{"retry":true}` |
+| `POST`, `GET /jobs/{job_id}/pipeline` | Start/poll complete pipeline; POST body requires `guest_id`; GET requires `guest_id` query |
+| `GET /recipes?guest_id=...` | List guest-owned recipes (`limit` 1–100, `offset` >= 0) |
+| `GET /recipes/{recipe_id}?guest_id=...` | Retrieve recipe, ingredients, ordered steps and evidence |
+| `DELETE /recipes/{recipe_id}?guest_id=...` | Delete only a recipe owned by that guest; returns `204` |
+
+The upload response includes its guest UUID and metadata, but no local storage path. Job responses include video metadata and frame timestamps, with local audio/frame paths removed. Visual-analysis responses likewise omit frame paths. Recipe responses include spoken/visual evidence, timestamps, source references, confidence and uncertainty fields.
+
+### Guest ID workflow and privacy boundary
+
+Guest UUIDs are generated by the server and persisted in `guests.public_id`; internal integer primary/foreign keys remain private and existing associations are preserved. If no guest is sent with a video upload, the API creates a guest and returns the UUID. Store the UUID in the frontend and send it on subsequent uploads, job creation, pipeline requests and saved-recipe requests. The backend checks that the guest exists and that the upload, job, or recipe belongs to it. Invalid UUIDs are rejected and another guest's recipe is indistinguishable from a missing recipe.
+
+There is no login or server-side authentication. Treat the opaque UUID as a bearer capability: store it safely in the client and do not share it. This prevents easy ID enumeration but does not provide account recovery or identity verification.
+
+### Example frontend requests
+
+```javascript
+const guest = await fetch("http://127.0.0.1:8000/api/guests", {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: "{}"
+}).then((r) => r.json());
+
+const form = new FormData();
+form.append("file", videoFile);
+form.append("guest_id", guest.id);
+const upload = await fetch("http://127.0.0.1:8000/api/uploads", { method: "POST", body: form }).then((r) => r.json());
+
+const job = await fetch("http://127.0.0.1:8000/api/jobs", {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ upload_id: upload.id, guest_id: guest.id })
+}).then((r) => r.json());
+
+const pipeline = await fetch(`http://127.0.0.1:8000/api/jobs/${job.id}/pipeline`, {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ guest_id: guest.id })
+}).then((r) => r.json());
+// Poll GET /api/jobs/{job.id}/pipeline?guest_id={guest.id}; when complete:
+const recipes = await fetch(`http://127.0.0.1:8000/api/recipes?guest_id=${guest.id}`).then((r) => r.json());
+```
+
+CORS origins come from `CORS_ORIGINS` (defaults to the Vite localhost origins). Upload limits, SQLite URL, storage directories, AWS region/bucket/model, Transcribe polling, frame sampling, and Bedrock frame limits are controlled by `.env.example` settings. Copy `.env.example` to `.env` for local configuration; never place AWS credentials in it. Use the AWS CLI/profile credential chain described in Phases 3–5. A full pipeline needs `AWS_REGION`, `AWS_S3_BUCKET`, valid Transcribe permissions, enabled Bedrock model access, and `bedrock:InvokeModel` permission. Local preprocessing alone still works without AWS settings.
+
+### Reliability limits
+
+The local thread pool is intentionally simple and in-process. Work is not distributed across server instances, and process termination stops in-flight work. On a subsequent development startup, persisted queued/in-progress records are marked failed with a recoverable message; retry the stage or pipeline. Graceful shutdown waits for running workers, so an active Transcribe poll can delay shutdown up to `AWS_TRANSCRIBE_TIMEOUT_SECONDS`. Use one backend process for local development; a durable queue would be needed for multi-instance deployment. Recipe evidence references make source traceable but cannot guarantee semantic correctness; review generated instructions, especially where speech and visuals conflict.
+
+### Phase 6 tests
+
+Run all tests from `backend`:
+
+```powershell
+python -m pytest -q
+```
+
+Tests mock Transcribe, Bedrock, Strands, and worker scheduling. They cover pipeline ordering, stage failures and retries, duplicate suppression, guest ownership/isolation, recipe retrieval/deletion and database persistence. No AWS credentials are needed for tests, and no billable AWS requests are made.

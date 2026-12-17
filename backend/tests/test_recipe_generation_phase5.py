@@ -1,5 +1,6 @@
 """Mocked Strands recipe generation and evidence-grounding tests."""
 from pathlib import Path
+from uuid import UUID
 from types import SimpleNamespace
 from fastapi import HTTPException, Request
 from sqlalchemy import create_engine
@@ -122,12 +123,13 @@ def test_recipe_api_queues_once_returns_existing_and_gets_persisted_result(tmp_p
     queue = QueueRecorder(); settings = Settings(aws_region="ap-south-1")
     request = _request(settings, queue); request.app.state.session_factory = factory
     with factory() as db:
+        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
         db.delete(db.get(RecipeGeneration, generation_id)); db.commit()
-        first = start_recipe_generation(job_id, request, RecipeGenerationRequest(), db)
-        second = start_recipe_generation(job_id, request, RecipeGenerationRequest(), db)
+        first = start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
+        second = start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
         assert first["status"] == "queued" and second["id"] == first["id"]
         assert len(queue.tasks) == 1
-        assert get_recipe_generation(job_id, db)["id"] == first["id"]
+        assert get_recipe_generation(job_id, guest_id, db)["id"] == first["id"]
     engine.dispose()
 
 def test_recipe_api_rejects_missing_transcript_before_queueing(tmp_path):
@@ -135,10 +137,11 @@ def test_recipe_api_rejects_missing_transcript_before_queueing(tmp_path):
     queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
     request.app.state.session_factory = factory
     with factory() as db:
+        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
         from app.models import Transcript
         db.query(Transcript).filter_by(job_id=job_id).one().status = "failed"; db.commit()
         with pytest.raises(HTTPException) as error:
-            start_recipe_generation(job_id, request, RecipeGenerationRequest(), db)
+            start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
         assert error.value.status_code == 409 and not queue.tasks
     engine.dispose()
 
@@ -147,10 +150,11 @@ def test_recipe_api_rejects_missing_visual_analysis_before_queueing(tmp_path):
     queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
     request.app.state.session_factory = factory
     with factory() as db:
+        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
         from app.models import VisualAnalysis
         db.query(VisualAnalysis).filter_by(job_id=job_id).one().status = "failed"; db.commit()
         with pytest.raises(HTTPException) as error:
-            start_recipe_generation(job_id, request, RecipeGenerationRequest(), db)
+            start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
         assert error.value.status_code == 409 and not queue.tasks
     engine.dispose()
 
@@ -159,8 +163,9 @@ def test_recipe_api_failed_generation_can_be_retried(tmp_path):
     queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
     request.app.state.session_factory = factory
     with factory() as db:
+        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
         record = db.get(RecipeGeneration, generation_id); record.status = "failed"; record.error_details = "retry me"; db.commit()
-        result = start_recipe_generation(job_id, request, RecipeGenerationRequest(retry=True), db)
+        result = start_recipe_generation(job_id, request, RecipeGenerationRequest(retry=True), guest_id, db)
         assert result["status"] == "queued" and result["error_details"] is None
         assert len(queue.tasks) == 1
     engine.dispose()

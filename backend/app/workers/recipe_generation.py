@@ -1,5 +1,6 @@
 """Background processing for Strands recipe generation."""
 from datetime import datetime, timezone
+import logging
 from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.models.recipe import Recipe
@@ -8,6 +9,9 @@ from app.models.recipe_step import RecipeStep
 from app.models.evidence import Evidence
 from app.services.recipe_generation_service import source_registry, validate_and_materialize
 from app.agents.recipe_agent import generate_recipe_draft
+from app.services.errors import public_error
+
+logger = logging.getLogger(__name__)
 
 def _now():
     return datetime.now(timezone.utc)
@@ -17,7 +21,7 @@ def _mark_failed(factory: sessionmaker[Session], generation_id: str, message: st
         generation = db.get(RecipeGeneration, generation_id)
         if generation:
             generation.status = "failed"
-            generation.error_details = message[:2000]
+            generation.error_details = public_error(message, 2000)
             generation.completed_at = _now()
             db.commit()
 
@@ -67,4 +71,5 @@ def run_recipe_generation(generation_id: str, factory: sessionmaker[Session], se
             generation.error_details = None
             db.commit()
     except Exception as exc:
-        _mark_failed(factory, generation_id, str(exc) or exc.__class__.__name__)
+        logger.exception("Recipe generation failed for record %s", generation_id)
+        _mark_failed(factory, generation_id, public_error(str(exc) or exc.__class__.__name__, 2000))

@@ -22,4 +22,6 @@ class EvidenceCreate(ORMModel):
 class EvidenceRead(EvidenceCreate):
     id: str
     step_id: str
+    source_reference: str | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
     created_at: datetime

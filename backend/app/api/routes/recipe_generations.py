@@ -1,6 +1,7 @@
 """Queue and inspect speech-action recipe generation."""
 from datetime import datetime, timezone
 from uuid import uuid4
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -10,6 +11,7 @@ from app.database.session import get_session
 from app.models.job import Job
 from app.models.recipe import Recipe
 from app.models.recipe_generation import RecipeGeneration
+from app.models.pipeline_run import PipelineRun
 from app.schemas.recipe_generation import RecipeGenerationRead, RecipeGenerationRequest
 from app.services.visual_analysis_service import BedrockConfigurationError, validate_bedrock_settings
 from app.workers.recipe_generation import run_recipe_generation
@@ -20,7 +22,7 @@ def _response(generation: RecipeGeneration, recipe: Recipe | None = None) -> dic
     recipe_data = None
     if recipe:
         recipe_data = {
-            "id": recipe.id, "job_id": recipe.job_id, "guest_id": recipe.guest_id,
+            "id": recipe.id, "job_id": recipe.job_id, "guest_id": recipe.guest_public_id,
             "title": recipe.title, "cook_name": recipe.cook_name,
             "description": recipe.description, "language": recipe.language,
             "ingredients": recipe.ingredients,
@@ -38,10 +40,12 @@ def _response(generation: RecipeGeneration, recipe: Recipe | None = None) -> dic
         "started_at": generation.started_at, "completed_at": generation.completed_at}
 
 @router.post("/jobs/{job_id}/recipe-generation", response_model=RecipeGenerationRead, status_code=status.HTTP_202_ACCEPTED, tags=["recipe generation"])
-def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenerationRequest = RecipeGenerationRequest(), db: Session = Depends(get_session)) -> dict:
+def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenerationRequest, guest_id: UUID, db: Session = Depends(get_session)) -> dict:
     job = db.get(Job, job_id)
-    if job is None:
-        raise HTTPException(404, "Processing job was not found")
+    if job is None or job.upload.guest is None or job.upload.guest.public_id != str(guest_id):
+        raise HTTPException(404, "Processing job was not found for this guest")
+    if db.query(PipelineRun).filter(PipelineRun.job_id == job_id, PipelineRun.status.in_(("queued", "processing"))).first():
+        raise HTTPException(409, "The processing pipeline is active; manage retries through its endpoint")
     if job.status != "completed":
         raise HTTPException(409, "Local media preprocessing must complete before recipe generation")
     transcript, analysis = job.transcript, job.visual_analysis
@@ -88,9 +92,10 @@ def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenera
     return _response(generation)
 
 @router.get("/jobs/{job_id}/recipe-generation", response_model=RecipeGenerationRead, tags=["recipe generation"])
-def get_recipe_generation(job_id: str, db: Session = Depends(get_session)) -> dict:
-    if db.get(Job, job_id) is None:
-        raise HTTPException(404, "Processing job was not found")
+def get_recipe_generation(job_id: str, guest_id: UUID, db: Session = Depends(get_session)) -> dict:
+    job = db.get(Job, job_id)
+    if job is None or job.upload.guest is None or job.upload.guest.public_id != str(guest_id):
+        raise HTTPException(404, "Processing job was not found for this guest")
     generation = db.query(RecipeGeneration).filter(RecipeGeneration.job_id == job_id).one_or_none()
     if generation is None:
         raise HTTPException(404, "Recipe generation has not been requested for this job")

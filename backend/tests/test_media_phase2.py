@@ -29,7 +29,10 @@ def test_upload_success_and_guest_association(app):
     r=call(app,"POST","/api/uploads",files={"file":("grandma.mp4",mp4_bytes(),"video/mp4")})
     assert r.status_code==201, r.text
     body=r.json(); assert body["size_bytes"]==24 and body["guest_id"]
-    assert Path(body["storage_path"]).is_file()
+    assert "storage_path" not in body
+    assert (app.state.settings.upload_dir / f"{body['id']}.mp4").is_file()
+    second=call(app,"POST","/api/uploads",data={"guest_id":body["guest_id"]},files={"file":("second.mp4",mp4_bytes(),"video/mp4")})
+    assert second.status_code==201 and second.json()["guest_id"]==body["guest_id"] and second.json()["id"]!=body["id"]
 
 def test_upload_invalid_type_and_signature(app):
     assert call(app,"POST","/api/uploads",files={"file":("x.txt",b"abc","text/plain")}).status_code==415

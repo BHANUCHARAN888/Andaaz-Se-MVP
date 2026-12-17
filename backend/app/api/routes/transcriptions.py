@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.database.session import get_session
 from app.models.job import Job
+from app.models.pipeline_run import PipelineRun
 from app.models.transcript import Transcript
 from app.schemas.transcript import TranscriptRead, TranscriptionRequest
 from app.services.transcribe_service import TranscriptionConfigurationError, validate_transcription_settings
@@ -22,6 +23,8 @@ def start_transcription(job_id: str, request: Request, payload: TranscriptionReq
         raise HTTPException(404, "Processing job was not found")
     if job.status != "completed":
         raise HTTPException(409, "Local media preprocessing must complete before transcription")
+    if db.query(PipelineRun).filter(PipelineRun.job_id == job_id, PipelineRun.status.in_(("queued", "processing"))).first():
+        raise HTTPException(409, "The processing pipeline is active; manage retries through its endpoint")
     audio_path = (job.result or {}).get("audio_path")
     if not audio_path:
         raise HTTPException(409, "This video has no extractable audio stream")

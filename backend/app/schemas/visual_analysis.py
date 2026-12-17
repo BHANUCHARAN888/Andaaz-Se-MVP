@@ -15,7 +15,6 @@ class VisualObservation(BaseModel):
 
 class FrameObservationRead(BaseModel):
     timestamp_seconds: float = Field(ge=0)
-    frame_path: str
     observation: VisualObservation
 
 class VisualAnalysisRead(ORMModel):
