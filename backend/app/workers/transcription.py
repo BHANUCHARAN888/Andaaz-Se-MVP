@@ -1,0 +1,94 @@
+"""Background S3 upload, Transcribe polling, and transcript persistence."""
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import time
+from uuid import uuid4
+from sqlalchemy.orm import Session, sessionmaker
+from app.core.config import Settings
+from app.models.transcript import Transcript
+from app.services.aws_clients import create_clients
+from app.services.aws_storage_service import upload_audio
+from app.services.transcribe_service import validate_transcription_settings, start_batch_job, parse_transcript
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _fail(session: Session, transcript_id: str, message: str) -> None:
+    transcript = session.get(Transcript, transcript_id)
+    if transcript:
+        transcript.status = "failed"
+        transcript.error_details = message[:2000]
+        transcript.completed_at = _now()
+        transcript.updated_at = _now()
+        session.commit()
+
+
+def run_transcription(transcript_id: str, session_factory: sessionmaker[Session], settings: Settings) -> None:
+    with session_factory() as db:
+        transcript = db.get(Transcript, transcript_id)
+        if transcript is None or transcript.status not in {"queued", "failed"}:
+            return
+        job = transcript.job
+        audio_path_value = (job.result or {}).get("audio_path")
+        if not audio_path_value:
+            _fail(db, transcript_id, "Preprocessed job has no extracted audio")
+            return
+        audio_path = Path(audio_path_value)
+        audio_root = Path(settings.audio_dir).resolve()
+        if not audio_path.is_file() or not audio_path.resolve().is_relative_to(audio_root):
+            _fail(db, transcript_id, "Extracted audio file is missing or outside configured audio storage")
+            return
+        try:
+            language_params = validate_transcription_settings(settings, transcript.requested_language_code)
+            transcript.status = "uploading"
+            transcript.error_details = None
+            transcript.started_at = _now()
+            transcript.updated_at = _now()
+            db.commit()
+            s3_client, transcribe_client = create_clients(settings.aws_region)
+            input_key = f"audio/{job.id}/{uuid4().hex}.wav"
+            media_uri = upload_audio(s3_client, audio_path, settings.aws_s3_bucket, input_key)
+            aws_job_id = f"andaaz-{job.id[:8]}-{uuid4().hex}"
+            output_key = f"transcripts/{job.id}/{aws_job_id}.json"
+            start_batch_job(
+                transcribe_client,
+                job_name=aws_job_id,
+                media_uri=media_uri,
+                bucket=settings.aws_s3_bucket,
+                output_key=output_key,
+                language_parameters=language_params,
+            )
+            transcript.aws_job_id = aws_job_id
+            transcript.status = "in_progress"
+            transcript.updated_at = _now()
+            db.commit()
+            deadline = time.monotonic() + settings.transcribe_timeout_seconds
+            while time.monotonic() < deadline:
+                response = transcribe_client.get_transcription_job(TranscriptionJobName=aws_job_id)
+                detail = response.get("TranscriptionJob", {})
+                aws_status = detail.get("TranscriptionJobStatus")
+                if aws_status == "COMPLETED":
+                    body = s3_client.get_object(Bucket=settings.aws_s3_bucket, Key=output_key)["Body"].read()
+                    result = parse_transcript(json.loads(body.decode("utf-8")), detail)
+                    transcript.text = result["text"]
+                    transcript.segments = result["segments"]
+                    transcript.detected_languages = result["detected_languages"]
+                    transcript.status = "completed"
+                    transcript.error_details = None
+                    transcript.completed_at = _now()
+                    transcript.updated_at = _now()
+                    db.commit()
+                    return
+                if aws_status == "FAILED":
+                    _fail(db, transcript_id, detail.get("FailureReason") or "Amazon Transcribe job failed")
+                    return
+                if aws_status not in {"QUEUED", "IN_PROGRESS"}:
+                    raise RuntimeError(f"Unexpected Amazon Transcribe job status: {aws_status}")
+                time.sleep(min(settings.transcribe_poll_interval_seconds, max(0, deadline - time.monotonic())))
+            raise TimeoutError("Amazon Transcribe did not finish before the configured timeout")
+        except Exception as exc:
+            db.rollback()
+            _fail(db, transcript_id, str(exc) or exc.__class__.__name__)

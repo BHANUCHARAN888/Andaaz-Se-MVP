@@ -1,0 +1,99 @@
+"""Start and inspect Amazon Transcribe jobs without blocking HTTP requests."""
+from datetime import datetime, timezone
+from uuid import uuid4
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from app.core.config import Settings
+from app.database.session import get_session
+from app.models.job import Job
+from app.models.transcript import Transcript
+from app.schemas.transcript import TranscriptRead, TranscriptionRequest
+from app.services.transcribe_service import TranscriptionConfigurationError, validate_transcription_settings
+from app.workers.transcription import run_transcription
+
+router = APIRouter()
+
+@router.post("/jobs/{job_id}/transcription", response_model=TranscriptRead, status_code=status.HTTP_202_ACCEPTED, tags=["transcription"])
+def start_transcription(job_id: str, request: Request, payload: TranscriptionRequest = TranscriptionRequest(), db: Session = Depends(get_session)) -> Transcript:
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(404, "Processing job was not found")
+    if job.status != "completed":
+        raise HTTPException(409, "Local media preprocessing must complete before transcription")
+    audio_path = (job.result or {}).get("audio_path")
+    if not audio_path:
+        raise HTTPException(409, "This video has no extractable audio stream")
+    from pathlib import Path
+    if not Path(audio_path).is_file():
+        raise HTTPException(409, "Extracted audio is missing; rerun local preprocessing")
+    settings: Settings = request.app.state.settings
+    try:
+        validate_transcription_settings(settings, payload.language_code)
+    except TranscriptionConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    transcript = db.query(Transcript).filter(Transcript.job_id == job_id).one_or_none()
+    if transcript is not None:
+        if payload.retry:
+            if transcript.status != "failed":
+                raise HTTPException(409, "Only a failed transcription can be explicitly retried")
+            # Compare-and-set prevents two simultaneous retry requests from both
+            # queueing a billable AWS transcription job.
+            changed = db.execute(
+                update(Transcript)
+                .where(Transcript.id == transcript.id, Transcript.status == "failed")
+                .values(
+                    status="queued",
+                    text=None,
+                    segments=None,
+                    detected_languages=None,
+                    aws_job_id=None,
+                    error_details=None,
+                    started_at=None,
+                    completed_at=None,
+                    requested_language_code=payload.language_code,
+                    updated_at=datetime.now(timezone.utc),
+                )
+            ).rowcount
+            db.commit()
+            if changed != 1:
+                db.refresh(transcript)
+                raise HTTPException(409, "Transcription retry is already in progress")
+            db.refresh(transcript)
+        else:
+            return transcript
+    else:
+        transcript = Transcript(
+            id=str(uuid4()),
+            job_id=job_id,
+            requested_language_code=payload.language_code,
+            status="queued",
+        )
+        db.add(transcript)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            return db.query(Transcript).filter(Transcript.job_id == job_id).one()
+        db.refresh(transcript)
+    try:
+        request.app.state.executor.submit(
+            run_transcription, transcript.id, request.app.state.session_factory, settings
+        )
+    except Exception as exc:
+        transcript.status = "failed"
+        transcript.error_details = f"Could not queue transcription worker: {exc}"
+        transcript.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(503, "Could not queue transcription worker") from exc
+    return transcript
+
+@router.get("/jobs/{job_id}/transcription", response_model=TranscriptRead, tags=["transcription"])
+def get_transcription(job_id: str, db: Session = Depends(get_session)) -> Transcript:
+    if db.get(Job, job_id) is None:
+        raise HTTPException(404, "Processing job was not found")
+    transcript = db.query(Transcript).filter(Transcript.job_id == job_id).one_or_none()
+    if transcript is None:
+        raise HTTPException(404, "Transcription has not been requested for this job")
+    return transcript

@@ -6,5 +6,6 @@ from app.models.job import Job
 from app.models.recipe import Recipe
 from app.models.recipe_step import RecipeStep
 from app.models.upload import Upload
+from app.models.transcript import Transcript
 
-__all__ = ["Evidence", "Guest", "Job", "Recipe", "RecipeStep", "Upload"]
+__all__ = ["Evidence", "Guest", "Job", "Recipe", "RecipeStep", "Upload", "Transcript"]

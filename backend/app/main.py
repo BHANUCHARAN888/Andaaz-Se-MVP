@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.root import router as root_router
 from app.api.routes.uploads import router as uploads_router
 from app.api.routes.jobs import router as jobs_router
+from app.api.routes.transcriptions import router as transcriptions_router
 from app.core.config import Settings
 from app.database.base import Base
 from app.database.session import create_database
@@ -55,6 +56,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(root_router, prefix=app_settings.api_prefix)
     application.include_router(uploads_router, prefix=app_settings.api_prefix)
     application.include_router(jobs_router, prefix=app_settings.api_prefix)
+    application.include_router(transcriptions_router, prefix=app_settings.api_prefix)
     return application
 
 
