@@ -1,0 +1,16 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { ArrowLeft, ArrowRight, FileVideo2, Languages, Sparkles } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { Button } from '../components/Button'
+import { useVideoFlow } from '../context/VideoContext'
+import type { OutputLanguage } from '../types'
+function formatSize(bytes:number) { return bytes >= 1024**3 ? `${(bytes/1024**3).toFixed(1)} GB` : `${(bytes/1024**2).toFixed(1)} MB` }
+export function ContextPage() {
+  const { video, recipeContext, setRecipeContext } = useVideoFlow(), navigate = useNavigate()
+  const [dishName,setDishName] = useState(recipeContext.dishName), [cookName,setCookName] = useState(recipeContext.cookName), [language,setLanguage] = useState<OutputLanguage>(recipeContext.language)
+  useEffect(() => { if (!video) navigate('/upload', { replace: true }) }, [video, navigate])
+  if (!video) return null
+  const submit = (e: FormEvent) => { e.preventDefault(); setRecipeContext({ dishName, cookName, language }); const id = typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `recipe-${Date.now()}`; navigate(`/processing/${id}`) }
+  const duration = video.duration && Number.isFinite(video.duration) ? `${Math.floor(video.duration / 60)}:${String(Math.floor(video.duration % 60)).padStart(2,'0')}` : undefined
+  return <section className="flow-page context-page"><div className="flow-top"><span className="eyebrow">Your kitchen, your story <i>·</i> 2 of 2</span><div className="progress"><span className="complete"/></div></div><div className="flow-heading"><span className="flow-kicker"><Sparkles size={17}/> A little context</span><h1>Tell us a bit<br/><em>about this one.</em></h1><p>Just a few optional details help us make a recipe that feels like it belongs to you.</p></div><div className="video-summary"><span className="file-icon"><FileVideo2 size={19}/></span><span className="file-details"><strong>{video.file.name}</strong><small>{formatSize(video.file.size)}{duration ? ` · ${duration}` : ''}</small></span></div><form onSubmit={submit} className="context-form"><label className="field"><span>What’s cooking? <small>Optional</small></span><input value={dishName} onChange={e=>setDishName(e.target.value)} placeholder="e.g. Gajar ka halwa" maxLength={80}/></label><label className="field"><span>Who’s making it? <small>Optional</small></span><input value={cookName} onChange={e=>setCookName(e.target.value)} placeholder="e.g. Nani, Amma, Dad…" maxLength={80}/></label><fieldset className="language-field"><legend><Languages size={16}/> Recipe language</legend><div className="language-options">{(['English','Hindi','Telugu'] as const).map(item=><button type="button" key={item} aria-pressed={language===item} className={language===item?'language-option active':'language-option'} onClick={()=>setLanguage(item)}>{item}</button>)}</div></fieldset><div className="flow-footer"><button type="button" className="back-link" onClick={()=>navigate('/upload')}><ArrowLeft size={16}/> Back</button><Button type="submit">Generate recipe <ArrowRight size={17}/></Button></div></form><p className="privacy-note">We’ll keep the “a little of this” just as they said it. No invented measurements.</p></section>
+}
