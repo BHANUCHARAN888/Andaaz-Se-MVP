@@ -1,6 +1,6 @@
-# Andaaz Se backend — Phases 1–3
+# Andaaz Se backend — Phases 1–4
 
-FastAPI backend for local video storage/preprocessing and optional Amazon Transcribe batch transcription. Phase 3 stores actual returned transcript text and word timestamps. It does not implement vision analysis, recipe generation, Strands Agents, or frontend integration.
+FastAPI backend for local video storage/preprocessing and optional Amazon Transcribe and Amazon Bedrock visual understanding. Phases 3 and 4 persist actual transcript and frame observations. This backend does not implement speech-action alignment, recipe generation, Strands Agents, or frontend integration.
 
 ## Windows PowerShell setup
 
@@ -100,6 +100,51 @@ A duplicate start request returns the existing transcription record and does not
 ### Transcript response
 
 The transcript response contains actual Transcribe output: `text`, timestamped `segments` (one token per timed speech item, with start/end seconds and confidence when returned), `detected_languages`, `aws_job_id`, `status`, and `error_details`. Punctuation is attached to its preceding token. The transcript is neither paraphrased nor summarized. AWS output is stored in SQLite; audio and AWS transcript objects are retained in their respective configured storage locations.
+
+
+## Phase 4: Amazon Bedrock visual understanding
+
+Phase 4 analyzes the timestamped JPEG frames already recorded by Phase 2. It does not open the source video again, align visual observations to speech, or generate recipe instructions. Each observation is grounded to one original frame timestamp and path.
+
+### Model choice, region, and image request
+
+The configured default/recommended model ID is `apac.amazon.nova-lite-v1:0` (Amazon Nova Lite). Nova Lite supports image input and the Bedrock Converse API. AWS currently lists the APAC inference profile as available from `ap-south-1` (Mumbai) with geo cross-region support; Nova Lite is not listed for in-region inference there. This profile can route within APAC. If data must stay within a specific AWS Region, select a model/profile that AWS currently lists for in-region inference in that Region instead. Do not rely on an unverified model ID. Check AWS [Nova Lite regional availability](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html) and [regional model compatibility](https://docs.aws.amazon.com/bedrock/latest/userguide/models-region-compatibility.html) for the configured region.
+
+The service uses `bedrock-runtime.converse` with one JPEG image byte block per request; it does not send direct video input or upload frames to S3. The source Phase 2 frame is preserved unchanged. A temporary analysis copy is resized to at most 1280 pixels on the longest side and JPEG-encoded under the default 4 MiB per-image budget. Nova supports image formats including JPEG and PNG, and the Nova v1 multimodal request total is limited to 25 MB; this implementation sends one small image per call. See AWS [Converse image inputs](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html) and [Nova image understanding](https://docs.aws.amazon.com/nova/latest/userguide/modalities-image.html).
+
+Nova Lite does not provide native structured-output enforcement. The request asks for JSON and the backend validates each response against a strict Pydantic schema; malformed responses fail the analysis and can be retried. The prompt instructs the model to report visible evidence only, mark uncertainty, and avoid quantities, temperature, cooking time, unseen actions, hidden ingredients, or recipe steps. Model confidence is optional and should be treated as an uncalibrated estimate when present.
+
+### Configuration and permissions
+
+`AWS_REGION` is shared with Phase 3 and is required for the Bedrock Runtime client. The committed `.env.example` includes these Phase 4 settings:
+
+| Variable | Purpose | Default |
+| --- | --- | --- |
+| `AWS_BEDROCK_MODEL_ID` | Exact model or inference-profile ID; no automatic model fallback | `apac.amazon.nova-lite-v1:0` |
+| `AWS_BEDROCK_MAX_FRAMES` | Upper limit per job; evenly samples the remaining unique frames | `12` |
+| `AWS_BEDROCK_MAX_IMAGE_BYTES` | Maximum resized JPEG bytes in each request | `4194304` |
+| `AWS_BEDROCK_MAX_IMAGE_DIMENSION` | Longest side of the analysis copy | `1280` |
+| `AWS_BEDROCK_MIN_FRAME_GAP_SECONDS` | Skip frames closer than this interval | `1` |
+| `AWS_BEDROCK_DUPLICATE_THRESHOLD` | Similarity threshold used to skip near-identical frames | `0.012` |
+
+Boto3 uses the standard AWS credential provider chain from Phase 3. For `Converse`, the runtime principal needs `bedrock:InvokeModel`. Because the recommended model ID is a cross-region inference profile, scope permission to that profile and its underlying foundation model resources as described in AWS [inference profile prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-prereq.html). The AWS account/role must also be allowed to use Nova Lite in the source region; see [model access prerequisites](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html). Access denied, unavailable model, or invalid model/region errors are persisted on the analysis instead of silently switching models.
+
+### API
+
+After `GET /api/jobs/{job_id}` reports `completed` and its result contains sampled frames:
+
+```powershell
+$analysis = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/jobs/$($job.id)/visual-analysis" -ContentType 'application/json' -Body '{}'
+Invoke-RestMethod "http://127.0.0.1:8000/api/jobs/$($job.id)/visual-analysis"
+```
+
+The POST queues background work and returns the visual-analysis record. The GET returns `queued`, `processing`, `completed`, or `failed` status, model ID, persisted observations, timestamps, frame references, and error details. To explicitly retry a failed run, POST `{"retry":true}`. Duplicate submissions return the existing analysis without another model request. A job needs successful Phase 2 preprocessing and at least one valid sampled frame. Phase 2 and Phase 3 do not require Bedrock settings and remain independent of Bedrock availability.
+
+### Tests and real AWS analysis
+
+Run all backend tests with `python -m pytest -q`. Bedrock is mocked in automated tests; tests do not need AWS credentials and incur no Bedrock charges.
+
+For a real run, configure AWS credentials, `AWS_REGION`, `AWS_BEDROCK_MODEL_ID`, region/model access, and the IAM permissions above, then upload a short cooking video, create a Phase 2 job, wait for `completed`, and call the visual-analysis POST endpoint. Real inference incurs charges. The worker makes one Converse invocation per selected frame (up to 12 by default), so increasing the frame limit raises the number of billable calls and latency. Check the current [Amazon Bedrock pricing](https://aws.amazon.com/bedrock/pricing/) before running it; charge depends on model and input/output tokens. Using `apac.amazon.nova-lite-v1:0` from Mumbai can route inference across APAC Regions, so confirm the profile's current regional behavior meets your data-handling requirements. No real Bedrock request was run during this implementation.
 
 ## Local storage and settings
 

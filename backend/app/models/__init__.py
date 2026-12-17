@@ -7,5 +7,6 @@ from app.models.recipe import Recipe
 from app.models.recipe_step import RecipeStep
 from app.models.upload import Upload
 from app.models.transcript import Transcript
+from app.models.visual_analysis import VisualAnalysis
 
-__all__ = ["Evidence", "Guest", "Job", "Recipe", "RecipeStep", "Upload", "Transcript"]
+__all__ = ["Evidence", "Guest", "Job", "Recipe", "RecipeStep", "Upload", "Transcript", "VisualAnalysis"]

@@ -45,3 +45,4 @@ class Job(Base):
     upload: Mapped["Upload"] = relationship(back_populates="jobs")
     recipe: Mapped["Recipe | None"] = relationship(back_populates="job", uselist=False)
     transcript: Mapped["Transcript | None"] = relationship(back_populates="job", uselist=False, cascade="all, delete-orphan")
+    visual_analysis: Mapped["VisualAnalysis | None"] = relationship(back_populates="job", uselist=False, cascade="all, delete-orphan")
