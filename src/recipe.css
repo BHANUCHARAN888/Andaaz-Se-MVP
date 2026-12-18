@@ -9,3 +9,21 @@
 @media(max-width:820px){.saved-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.video-missing{display:grid;grid-template-columns:20px minmax(0,1fr);align-items:start}.video-missing>svg{grid-column:1;grid-row:1}.video-missing span{grid-column:2;grid-row:1;min-width:0}.video-missing a{grid-column:2;grid-row:2;margin:0;justify-self:start}}
 @media(max-width:480px){.saved-grid{grid-template-columns:1fr}}
+.recipe-photo-fallback,.saved-photo-fallback{background:linear-gradient(145deg,#ead9c5,#f6eee2 50%,#b8c09f);position:relative}
+.recipe-photo-fallback:before,.saved-photo-fallback:before{content:'✿';position:absolute;inset:0;display:grid;place-items:center;color:#7b8b70;font:86px 'DM Serif Display',serif;opacity:.72}
+.saved-photo-fallback{height:195px}
+.saved-photo-fallback>span{position:absolute;left:16px;top:15px;z-index:1}
+.saved-actions{display:flex;gap:12px;align-items:center;margin:28px 0}
+.saved-actions .saved-search{margin:0;flex:1}
+.refresh-button,.delete-recipe{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 13px;border:1px solid #d9cec0;border-radius:999px;background:#fbf8f2;color:#4e433c;cursor:pointer;font-size:12px;font-weight:600}
+.refresh-button:disabled,.delete-recipe:disabled{opacity:.55;cursor:wait}
+.saved-card{position:relative}
+.saved-card-actions{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.saved-card-actions>a{display:inline-flex;align-items:center;gap:5px;color:#9c5034;font-weight:700}
+.delete-recipe{margin-top:12px;min-height:38px;border-color:#e1d2c5;color:#8a4635}
+.page-status{margin:35px auto;text-align:center;color:#776b62}
+.page-error{margin:28px auto;padding:22px;border:1px solid #e5c8bc;border-radius:14px;background:#fff9f5;color:#713b2d}
+.page-error h1{font:32px 'DM Serif Display',serif}
+.upload-progress{margin:12px 0;color:#52634a;font-size:13px;text-align:center}
+.uncertainty-note{color:#83533d;font-size:12px;background:#f7eee7;padding:9px 11px;border-radius:8px}
+@media(max-width:480px){.saved-actions{align-items:stretch}.refresh-button span{display:none}.saved-actions .saved-search{min-width:0}}

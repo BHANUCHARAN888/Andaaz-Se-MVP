@@ -1,6 +1,6 @@
 """Start and inspect per-frame Bedrock visual analysis."""
 from datetime import datetime, timezone
-from uuid import uuid4
+from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -11,16 +11,26 @@ from app.models.job import Job
 from app.models.pipeline_run import PipelineRun
 from app.models.visual_analysis import VisualAnalysis
 from app.schemas.visual_analysis import VisualAnalysisRead, VisualAnalysisRequest
-from app.services.visual_analysis_service import BedrockConfigurationError, validate_bedrock_settings
+from app.services.demo_service import DEMO_VISUAL_MODEL_ID
+from app.services.visual_analysis_service import (
+    VisualAnalysisConfigurationError,
+    validate_visual_analysis_settings,
+)
 from app.workers.visual_analysis import run_visual_analysis
 
 router = APIRouter()
 
-@router.post("/jobs/{job_id}/visual-analysis", response_model=VisualAnalysisRead, status_code=status.HTTP_202_ACCEPTED, tags=["visual analysis"])
-def start_visual_analysis(job_id: str, request: Request, payload: VisualAnalysisRequest = VisualAnalysisRequest(), db: Session = Depends(get_session)) -> VisualAnalysis:
+
+def _owned_job(job_id: str, guest_id: UUID, db: Session) -> Job:
     job = db.get(Job, job_id)
-    if job is None:
-        raise HTTPException(404, "Processing job was not found")
+    if job is None or job.upload.guest is None or job.upload.guest.public_id != str(guest_id):
+        raise HTTPException(404, "Processing job was not found for this guest")
+    return job
+
+
+@router.post("/jobs/{job_id}/visual-analysis", response_model=VisualAnalysisRead, status_code=status.HTTP_202_ACCEPTED, tags=["visual analysis"])
+def start_visual_analysis(job_id: str, request: Request, guest_id: UUID, payload: VisualAnalysisRequest = VisualAnalysisRequest(), db: Session = Depends(get_session)) -> VisualAnalysis:
+    job = _owned_job(job_id, guest_id, db)
     if job.status != "completed":
         raise HTTPException(409, "Local media preprocessing must complete before visual analysis")
     if db.query(PipelineRun).filter(PipelineRun.job_id == job_id, PipelineRun.status.in_(("queued", "processing"))).first():
@@ -29,9 +39,16 @@ def start_visual_analysis(job_id: str, request: Request, payload: VisualAnalysis
         raise HTTPException(409, "This job has no sampled frames; rerun local preprocessing")
     settings: Settings = request.app.state.settings
     try:
-        validate_bedrock_settings(settings)
-    except BedrockConfigurationError as exc:
+        provider = validate_visual_analysis_settings(settings)
+    except VisualAnalysisConfigurationError as exc:
         raise HTTPException(503, str(exc)) from exc
+    model_id = (
+        DEMO_VISUAL_MODEL_ID
+        if provider == "demo"
+        else settings.ollama_vision_model
+        if provider == "ollama"
+        else settings.aws_bedrock_model_id
+    )
     analysis = db.query(VisualAnalysis).filter(VisualAnalysis.job_id == job_id).one_or_none()
     if analysis is not None:
         if not payload.retry:
@@ -43,7 +60,7 @@ def start_visual_analysis(job_id: str, request: Request, payload: VisualAnalysis
             .where(VisualAnalysis.id == analysis.id, VisualAnalysis.status == "failed")
             .values(
                 status="queued",
-                model_id=settings.aws_bedrock_model_id,
+                model_id=model_id,
                 observations=None,
                 error_details=None,
                 started_at=None,
@@ -61,7 +78,7 @@ def start_visual_analysis(job_id: str, request: Request, payload: VisualAnalysis
             id=str(uuid4()),
             job_id=job_id,
             status="queued",
-            model_id=settings.aws_bedrock_model_id,
+            model_id=model_id,
         )
         db.add(analysis)
         try:
@@ -83,9 +100,8 @@ def start_visual_analysis(job_id: str, request: Request, payload: VisualAnalysis
     return analysis
 
 @router.get("/jobs/{job_id}/visual-analysis", response_model=VisualAnalysisRead, tags=["visual analysis"])
-def get_visual_analysis(job_id: str, db: Session = Depends(get_session)) -> VisualAnalysis:
-    if db.get(Job, job_id) is None:
-        raise HTTPException(404, "Processing job was not found")
+def get_visual_analysis(job_id: str, guest_id: UUID, db: Session = Depends(get_session)) -> VisualAnalysis:
+    _owned_job(job_id, guest_id, db)
     analysis = db.query(VisualAnalysis).filter(VisualAnalysis.job_id == job_id).one_or_none()
     if analysis is None:
         raise HTTPException(404, "Visual analysis has not been requested for this job")

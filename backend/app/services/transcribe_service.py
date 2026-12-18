@@ -1,11 +1,28 @@
-"""Amazon Transcribe batch job helpers and response parsing."""
+"""Transcription provider routing, Amazon Transcribe batch helpers, and parsing."""
 from typing import Any
+
+from app.services.whisper_service import WhisperConfigurationError, validate_whisper_settings
 
 SUPPORTED_BATCH_LANGUAGES = {"en-IN", "en-US", "hi-IN", "te-IN"}
 LANGUAGE_MODES = {"explicit", "identify", "identify_multiple"}
+TRANSCRIPTION_PROVIDERS = {"faster_whisper", "aws_transcribe", "demo"}
 
 class TranscriptionConfigurationError(ValueError):
     pass
+
+
+def resolve_transcription_provider(settings) -> str:
+    if hasattr(settings, "resolved_transcription_provider"):
+        provider = settings.resolved_transcription_provider()
+    elif getattr(settings, "transcription_provider", None):
+        provider = str(settings.transcription_provider).strip().lower()
+    else:
+        provider = "faster_whisper" if getattr(settings, "local_demo_mode", False) else "aws_transcribe"
+    if provider not in TRANSCRIPTION_PROVIDERS:
+        raise TranscriptionConfigurationError(
+            f"TRANSCRIPTION_PROVIDER must be one of {', '.join(sorted(TRANSCRIPTION_PROVIDERS))}"
+        )
+    return provider
 
 def build_language_parameters(mode: str, options: tuple[str, ...], configured_code: str | None, override_code: str | None = None) -> dict[str, Any]:
     explicit_code = override_code or configured_code
@@ -33,6 +50,16 @@ def build_language_parameters(mode: str, options: tuple[str, ...], configured_co
     return {"IdentifyMultipleLanguages": True, "LanguageOptions": list(options)}
 
 def validate_transcription_settings(settings, override_code: str | None = None) -> dict[str, Any]:
+    provider = resolve_transcription_provider(settings)
+    if provider == "faster_whisper":
+        try:
+            return validate_whisper_settings(settings, override_code)
+        except WhisperConfigurationError as exc:
+            raise TranscriptionConfigurationError(str(exc)) from exc
+    if provider == "demo":
+        if override_code and override_code not in SUPPORTED_BATCH_LANGUAGES:
+            raise TranscriptionConfigurationError(f"Unsupported Transcribe language code: {override_code}")
+        return {"LanguageCode": override_code} if override_code else {"DemoMode": True}
     if not settings.aws_region:
         raise TranscriptionConfigurationError("AWS_REGION is required to start transcription")
     if not settings.aws_s3_bucket:

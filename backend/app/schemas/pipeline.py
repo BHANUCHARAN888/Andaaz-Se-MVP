@@ -2,11 +2,15 @@
 from datetime import datetime
 from pydantic import BaseModel, Field
 from uuid import UUID
+from typing import Literal
 from app.schemas.common import ORMModel
 
 class PipelineRequest(BaseModel):
     guest_id: UUID
     retry: bool = False
+    dish_name: str | None = Field(default=None, max_length=80)
+    cook_name: str | None = Field(default=None, max_length=80)
+    language: Literal["English", "Hindi", "Telugu"] = "English"
 
 class PipelineRead(ORMModel):
     id: str

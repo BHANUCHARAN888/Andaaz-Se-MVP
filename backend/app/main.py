@@ -2,7 +2,7 @@
 
 from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
-from sqlalchemy import inspect, text
+from sqlalchemy import Engine, inspect, text
 from collections.abc import AsyncIterator
 
 from fastapi import FastAPI
@@ -31,6 +31,41 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 
+def migrate_sqlite_schema(engine: Engine) -> None:
+    """Apply idempotent additive schema changes to existing local SQLite databases."""
+    if engine.dialect.name != "sqlite":
+        return
+
+    with engine.begin() as connection:
+        guest_columns = {column["name"] for column in inspect(connection).get_columns("guests")}
+        if "public_id" not in guest_columns:
+            connection.execute(text("ALTER TABLE guests ADD COLUMN public_id VARCHAR(36)"))
+        connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_guests_public_id ON guests (public_id)"))
+
+        existing = {column["name"] for column in inspect(connection).get_columns("uploads")}
+        for name, sql_type in (("width_px", "INTEGER"), ("height_px", "INTEGER"), ("frame_rate", "FLOAT")):
+            if name not in existing:
+                connection.execute(text(f"ALTER TABLE uploads ADD COLUMN {name} {sql_type}"))
+
+        job_columns = {column["name"] for column in inspect(connection).get_columns("jobs")}
+        if "result" not in job_columns:
+            connection.execute(text("ALTER TABLE jobs ADD COLUMN result JSON"))
+
+        additions = {
+            "transcripts": (("requested_language_code", "VARCHAR(16)"),),
+            "pipeline_runs": (("context", "JSON NOT NULL DEFAULT '{}'"),),
+            "recipe_generations": (("context", "JSON NOT NULL DEFAULT '{}'"),),
+            "recipes": (("ingredients", "JSON NOT NULL DEFAULT '[]'"),),
+            "recipe_steps": (("spoken_phrase", "TEXT"), ("visual_cue", "TEXT"), ("confidence", "FLOAT"), ("uncertainty", "TEXT")),
+            "evidence": (("source_reference", "VARCHAR(80)"), ("confidence", "FLOAT")),
+        }
+        for table, columns in additions.items():
+            existing = {column["name"] for column in inspect(connection).get_columns(table)}
+            for name, sql_type in columns:
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings or Settings.from_environment()
     engine, session_factory = create_database(app_settings.database_url)
@@ -41,26 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             Base.metadata.create_all(bind=engine)
             # Additive SQLite migration for Phase 1 local databases; no data is removed.
             if engine.dialect.name == "sqlite":
-                with engine.begin() as connection:
-                    guest_columns = {column["name"] for column in inspect(connection).get_columns("guests")}
-                    if "public_id" not in guest_columns:
-                        connection.execute(text("ALTER TABLE guests ADD COLUMN public_id VARCHAR(36)"))
-                    connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_guests_public_id ON guests (public_id)"))
-                    existing={column["name"] for column in inspect(connection).get_columns("uploads")}
-                    for name, sql_type in (("width_px","INTEGER"),("height_px","INTEGER"),("frame_rate","FLOAT")):
-                        if name not in existing: connection.execute(text(f"ALTER TABLE uploads ADD COLUMN {name} {sql_type}"))
-                    job_columns={column["name"] for column in inspect(connection).get_columns("jobs")}
-                    if "result" not in job_columns: connection.execute(text("ALTER TABLE jobs ADD COLUMN result JSON"))
-                    additions = {
-                        "recipes": (("ingredients", "JSON NOT NULL DEFAULT '[]'"),),
-                        "recipe_steps": (("spoken_phrase", "TEXT"), ("visual_cue", "TEXT"), ("confidence", "FLOAT"), ("uncertainty", "TEXT")),
-                        "evidence": (("source_reference", "VARCHAR(80)"), ("confidence", "FLOAT")),
-                    }
-                    for table, columns in additions.items():
-                        existing = {column["name"] for column in inspect(connection).get_columns(table)}
-                        for name, sql_type in columns:
-                            if name not in existing:
-                                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+                migrate_sqlite_schema(engine)
                 # Run after the schema transaction; do not open a second SQLite connection while it holds a lock.
                 from app.models.guest import Guest
                 with session_factory() as guest_db:

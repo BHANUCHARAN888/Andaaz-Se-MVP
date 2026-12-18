@@ -1,6 +1,7 @@
 """Strict agent output and recipe-generation API schemas."""
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
 from app.schemas.common import ORMModel
 
 class IngredientDraft(BaseModel):
@@ -25,6 +26,9 @@ class RecipeDraft(BaseModel):
 
 class RecipeGenerationRequest(BaseModel):
     retry: bool = False
+    dish_name: str | None = Field(default=None, max_length=80)
+    cook_name: str | None = Field(default=None, max_length=80)
+    language: Literal["English", "Hindi", "Telugu"] = "English"
 
 class RecipeGenerationRead(ORMModel):
     id: str

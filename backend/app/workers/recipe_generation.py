@@ -7,6 +7,7 @@ from app.models.recipe import Recipe
 from app.models.recipe_generation import RecipeGeneration
 from app.models.recipe_step import RecipeStep
 from app.models.evidence import Evidence
+from app.services.demo_service import DEMO_TRANSCRIPT_PREFIX, DEMO_VISUAL_MODEL_ID, is_demo_transcript_segment, is_demo_visual_observation
 from app.services.recipe_generation_service import source_registry, validate_and_materialize
 from app.agents.recipe_agent import generate_recipe_draft
 from app.services.errors import public_error
@@ -34,18 +35,41 @@ def run_recipe_generation(generation_id: str, factory: sessionmaker[Session], se
             job = generation.job
             transcript = job.transcript
             analysis = job.visual_analysis
-            if transcript is None or transcript.status != "completed" or not transcript.segments:
-                raise ValueError("A completed transcript with timestamped speech segments is required")
+            has_audio = bool((job.result or {}).get("audio_path") or (job.result or {}).get("audio_extracted"))
+            if transcript is None:
+                if has_audio:
+                    raise ValueError("A completed transcript is required before recipe generation")
+                segments = []
+            elif transcript.status != "completed":
+                raise ValueError("Transcription failed or did not complete")
+            else:
+                segments = list(transcript.segments or [])
             if analysis is None or analysis.status != "completed" or not analysis.observations:
                 raise ValueError("A completed visual analysis with frame observations is required")
-            segments = list(transcript.segments)
             observations = list(analysis.observations)
+            if not source_registry(segments, observations):
+                raise ValueError("No usable spoken or visual evidence is available to generate a recipe")
+            context = dict(generation.context or {})
             generation.status = "processing"
             generation.started_at = _now()
             generation.error_details = None
             db.commit()
-        draft = generate_recipe_draft(settings, segments, observations)
-        sources = source_registry(segments, observations)
+        speech_is_demo = bool(
+            transcript is not None
+            and (
+                (transcript.detected_languages and any(isinstance(item, dict) and item.get("demo") is True for item in transcript.detected_languages))
+                or str(transcript.text or "").startswith(DEMO_TRANSCRIPT_PREFIX)
+                or (bool(segments) and all(is_demo_transcript_segment(seg) for seg in segments))
+            )
+        )
+        visual_is_demo = analysis.model_id == DEMO_VISUAL_MODEL_ID or all(is_demo_visual_observation(item) for item in observations)
+        draft = generate_recipe_draft(settings, segments, observations, context)
+        sources = source_registry(
+            segments,
+            observations,
+            speech_is_demo=speech_is_demo if transcript is not None else None,
+            visual_is_demo=visual_is_demo,
+        )
         materialized = validate_and_materialize(draft, sources)
         with factory() as db:
             generation = db.get(RecipeGeneration, generation_id)
@@ -55,10 +79,10 @@ def run_recipe_generation(generation_id: str, factory: sessionmaker[Session], se
             recipe = Recipe(
                 job_id=job.id,
                 guest_id=job.upload.guest_id,
-                title=materialized["title"],
-                cook_name=getattr(job, "cook_name", None),
+                title=context.get("dish_name") or materialized["title"],
+                cook_name=context.get("cook_name") or None,
                 description=materialized["description"],
-                language="English",
+                language=context.get("language") or "English",
                 ingredients=materialized["ingredients"],
             )
             for position, step_data in enumerate(materialized["steps"], start=1):

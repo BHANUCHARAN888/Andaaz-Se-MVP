@@ -10,7 +10,14 @@ from app.core.config import Settings
 from app.models.transcript import Transcript
 from app.services.aws_clients import create_clients
 from app.services.aws_storage_service import upload_audio
-from app.services.transcribe_service import validate_transcription_settings, start_batch_job, parse_transcript
+from app.services.demo_service import build_demo_transcription
+from app.services.transcribe_service import (
+    parse_transcript,
+    resolve_transcription_provider,
+    start_batch_job,
+    validate_transcription_settings,
+)
+from app.services.whisper_service import transcribe_audio_with_whisper
 from app.services.errors import public_error
 
 logger = logging.getLogger(__name__)
@@ -30,6 +37,17 @@ def _fail(session: Session, transcript_id: str, message: str) -> None:
         session.commit()
 
 
+def _complete_local_transcript(db: Session, transcript: Transcript, result: dict) -> None:
+    transcript.text = result["text"]
+    transcript.segments = result["segments"]
+    transcript.detected_languages = result["detected_languages"]
+    transcript.status = "completed"
+    transcript.error_details = None
+    transcript.completed_at = _now()
+    transcript.updated_at = _now()
+    db.commit()
+
+
 def run_transcription(transcript_id: str, session_factory: sessionmaker[Session], settings: Settings) -> None:
     with session_factory() as db:
         transcript = db.get(Transcript, transcript_id)
@@ -47,6 +65,28 @@ def run_transcription(transcript_id: str, session_factory: sessionmaker[Session]
             return
         try:
             language_params = validate_transcription_settings(settings, transcript.requested_language_code)
+            provider = resolve_transcription_provider(settings)
+            if provider in {"faster_whisper", "demo"}:
+                transcript.status = "in_progress"
+                transcript.aws_job_id = None
+                transcript.error_details = None
+                transcript.started_at = _now()
+                transcript.updated_at = _now()
+                db.commit()
+                if provider == "faster_whisper":
+                    result = transcribe_audio_with_whisper(
+                        audio_path,
+                        settings,
+                        requested_language_code=transcript.requested_language_code,
+                    )
+                else:
+                    result = build_demo_transcription(
+                        job.result,
+                        requested_language_code=transcript.requested_language_code,
+                        configured_language_code=settings.aws_transcribe_language_code,
+                    )
+                _complete_local_transcript(db, transcript, result)
+                return
             transcript.status = "uploading"
             transcript.error_details = None
             transcript.started_at = _now()

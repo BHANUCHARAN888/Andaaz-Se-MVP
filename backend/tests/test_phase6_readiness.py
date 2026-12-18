@@ -309,3 +309,83 @@ def test_startup_recovers_persisted_in_progress_stages(tmp_path):
                 assert db.query(VisualAnalysis).filter_by(job_id=ids["job"]).one().status=="failed"
                 assert db.query(RecipeGeneration).filter_by(job_id=ids["job"]).one().status=="failed"
     asyncio.run(scenario())
+
+
+def test_pipeline_initial_and_retry_propagate_context_to_recipe(tmp_path, monkeypatch):
+    from app.schemas.recipe_generation import RecipeDraft
+    from app.workers import recipe_generation as recipe_worker
+
+    engine, factory, ids, _ = database(tmp_path, completed_inputs=True)
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            executor=QueueRecorder(),
+            session_factory=factory,
+            settings=Settings(local_demo_mode=True, transcription_provider="demo", visual_analysis_provider="demo"),
+        )
+    )
+    request = Request({"type": "http", "method": "POST", "path": "/api/jobs/test/pipeline", "headers": [], "app": app})
+    draft_output = RecipeDraft.model_validate({
+        "title": "Fallback Title",
+        "description": "Grounded draft.",
+        "ingredients": [{"name": "carrot", "quantity_text": None, "evidence_refs": ["visual:0"]}],
+        "steps": [{"instruction": "Stir the carrots.", "evidence_refs": ["speech:0", "visual:0"]}],
+    })
+
+    # 1. Initial pipeline run propagates context into RecipeGeneration and Recipe.
+    monkeypatch.setattr(recipe_worker, "generate_recipe_draft", lambda *args: draft_output)
+    with factory() as db:
+        db.delete(db.get(PipelineRun, ids["run"]))
+        db.commit()
+        created = start_pipeline(
+            ids["job"],
+            PipelineRequest(guest_id=ids["guest"], dish_name="Initial Halwa", cook_name="Nani", language="Hindi"),
+            request,
+            db,
+        )
+        run_id = created["id"]
+
+    pipeline_worker.run_pipeline(run_id, factory, app.state.settings)
+    with factory() as db:
+        gen = db.query(RecipeGeneration).filter_by(job_id=ids["job"]).one()
+        recipe = db.query(Recipe).filter_by(job_id=ids["job"]).one()
+        assert gen.context == {"dish_name": "Initial Halwa", "cook_name": "Nani", "language": "Hindi"}
+        assert recipe.title == "Initial Halwa"
+        assert recipe.cook_name == "Nani"
+        assert recipe.language == "Hindi"
+
+    # 2. Failed RecipeGeneration retried via pipeline with updated context updates RecipeGeneration.context and Recipe.
+    with factory() as db:
+        db.delete(db.query(Recipe).filter_by(job_id=ids["job"]).one())
+        gen = db.query(RecipeGeneration).filter_by(job_id=ids["job"]).one()
+        gen.status = "failed"
+        gen.error_details = "temporary failure"
+        run = db.get(PipelineRun, run_id)
+        run.status = "failed"
+        run.stage = "failed"
+        run.failed_stage = "recipe_generation"
+        db.commit()
+
+        retried = start_pipeline(
+            ids["job"],
+            PipelineRequest(
+                guest_id=ids["guest"],
+                retry=True,
+                dish_name="Updated Payasam",
+                cook_name="Amma",
+                language="Telugu",
+            ),
+            request,
+            db,
+        )
+        assert retried["status"] == "queued"
+
+    pipeline_worker.run_pipeline(run_id, factory, app.state.settings)
+    with factory() as db:
+        gen = db.query(RecipeGeneration).filter_by(job_id=ids["job"]).one()
+        recipe = db.query(Recipe).filter_by(job_id=ids["job"]).one()
+        assert gen.status == "completed"
+        assert gen.context == {"dish_name": "Updated Payasam", "cook_name": "Amma", "language": "Telugu"}
+        assert recipe.title == "Updated Payasam"
+        assert recipe.cook_name == "Amma"
+        assert recipe.language == "Telugu"
+    engine.dispose()

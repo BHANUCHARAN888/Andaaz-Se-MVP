@@ -18,7 +18,12 @@ from app.models.visual_analysis import VisualAnalysis
 from app.models.recipe_generation import RecipeGeneration
 from app.schemas.pipeline import PipelineRead, PipelineRequest
 from app.services.transcribe_service import TranscriptionConfigurationError, validate_transcription_settings
-from app.services.visual_analysis_service import BedrockConfigurationError, validate_bedrock_settings
+from app.services.visual_analysis_service import (
+    BedrockConfigurationError,
+    VisualAnalysisConfigurationError,
+    validate_bedrock_settings,
+    validate_visual_analysis_settings,
+)
 from app.workers.pipeline import run_pipeline
 
 router = APIRouter()
@@ -34,11 +39,16 @@ def _validate_guest(job: Job | None, guest_id: UUID) -> None:
     if job is None or job.upload.guest is None or job.upload.guest.public_id != str(guest_id):
         raise HTTPException(404, "Job was not found for this guest")
 
+def _has_extractable_audio(job: Job) -> bool:
+    result = job.result or {}
+    return bool(result.get("audio_path") or result.get("audio_extracted"))
+
 def _validate_prerequisites(job: Job, settings: Settings, db: Session) -> None:
     transcript = job.transcript
     analysis = job.visual_analysis
     existing_recipe = db.query(Recipe).filter(Recipe.job_id == job.id).one_or_none()
-    if transcript is None or transcript.status != "completed":
+    has_audio = _has_extractable_audio(job)
+    if has_audio and (transcript is None or transcript.status != "completed"):
         try:
             validate_transcription_settings(settings)
         except TranscriptionConfigurationError as exc:
@@ -46,12 +56,18 @@ def _validate_prerequisites(job: Job, settings: Settings, db: Session) -> None:
         audio = (job.result or {}).get("audio_path")
         if not audio or not Path(audio).is_file() or not Path(audio).resolve().is_relative_to(Path(settings.audio_dir).resolve()):
             raise HTTPException(409, "This job has no valid extracted audio; retry local preprocessing")
-    if analysis is None or analysis.status != "completed" or existing_recipe is None:
+    recipe_is_demo = settings.resolved_recipe_generation_provider() == "demo"
+    if analysis is None or analysis.status != "completed":
+        try:
+            validate_visual_analysis_settings(settings)
+        except VisualAnalysisConfigurationError as exc:
+            raise HTTPException(503, str(exc)) from exc
+    if existing_recipe is None and not recipe_is_demo:
         try:
             validate_bedrock_settings(settings)
         except BedrockConfigurationError as exc:
             raise HTTPException(503, str(exc)) from exc
-        if existing_recipe is None and not settings.aws_recipe_model_id:
+        if not settings.aws_recipe_model_id:
             raise HTTPException(503, "AWS_RECIPE_MODEL_ID must be configured for recipe generation")
     if analysis is None or analysis.status != "completed":
         frames = (job.result or {}).get("frames", [])
@@ -60,8 +76,6 @@ def _validate_prerequisites(job: Job, settings: Settings, db: Session) -> None:
         frame_root = Path(settings.frames_dir).resolve()
         if any(not Path(frame.get("path", "")).is_file() or not Path(frame["path"]).resolve().is_relative_to(frame_root) for frame in frames):
             raise HTTPException(409, "One or more sampled frames are missing; retry local preprocessing")
-    if transcript is not None and transcript.status == "completed" and not transcript.segments:
-        raise HTTPException(409, "Completed transcription contains no speech segments")
     if analysis is not None and analysis.status == "completed" and not analysis.observations:
         raise HTTPException(409, "Completed visual analysis contains no observations")
 
@@ -85,7 +99,7 @@ def start_pipeline(job_id: str, payload: PipelineRequest, request: Request, db: 
                 raise HTTPException(409, "Only a failed pipeline can be retried")
             _validate_prerequisites(job, request.app.state.settings, db)
             _ensure_no_active_stage(db, job_id)
-            changed = db.execute(update(PipelineRun).where(PipelineRun.id == run.id, PipelineRun.status == "failed").values(status="queued", stage="queued", error_details=None, failed_stage=None, started_at=None, completed_at=None, updated_at=datetime.now(timezone.utc))).rowcount
+            changed = db.execute(update(PipelineRun).where(PipelineRun.id == run.id, PipelineRun.status == "failed").values(status="queued", stage="queued", context={"dish_name": payload.dish_name, "cook_name": payload.cook_name, "language": payload.language}, error_details=None, failed_stage=None, started_at=None, completed_at=None, updated_at=datetime.now(timezone.utc))).rowcount
             db.commit()
             if changed != 1:
                 raise HTTPException(409, "Pipeline retry is already in progress")
@@ -95,7 +109,7 @@ def start_pipeline(job_id: str, payload: PipelineRequest, request: Request, db: 
     else:
         _validate_prerequisites(job, request.app.state.settings, db)
         _ensure_no_active_stage(db, job_id)
-        run = PipelineRun(id=str(uuid4()), job_id=job_id, status="queued", stage="queued")
+        run = PipelineRun(id=str(uuid4()), job_id=job_id, status="queued", stage="queued", context={"dish_name": payload.dish_name, "cook_name": payload.cook_name, "language": payload.language})
         db.add(run)
         try:
             db.commit()

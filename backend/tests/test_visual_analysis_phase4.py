@@ -129,8 +129,9 @@ def make_app(tmp_path, *, with_analysis=False, model_error=None):
                 job=Job(upload_id=upload.id,status="completed",result={"frames":[{"timestamp_seconds":7.25,"path":str(image_path)}]}); db.add(job); db.flush()
                 analysis=VisualAnalysis(job_id=job.id,status="queued",model_id=settings.aws_bedrock_model_id) if with_analysis else None
                 if analysis: db.add(analysis)
-                db.commit(); return job.id,analysis.id if analysis else None
-    job_id,analysis_id=asyncio.run(seed())
+                db.commit(); return job.id,analysis.id if analysis else None,guest.public_id
+    job_id,analysis_id,guest_id=asyncio.run(seed())
+    app.state.test_guest_id=guest_id
     return app,settings,job_id,analysis_id
 
 
@@ -172,16 +173,16 @@ def test_visual_analysis_api_prevents_duplicates_and_supports_failed_retry(tmp_p
         async with app.router.lifespan_context(app):
             async with AsyncClient(transport=ASGITransport(app=app),base_url="http://test") as http:
                 return await http.request(method,path,json=body)
-    first=asyncio.run(send("POST",f"/api/jobs/{job_id}/visual-analysis",{}))
-    second=asyncio.run(send("POST",f"/api/jobs/{job_id}/visual-analysis",{}))
+    first=asyncio.run(send("POST",f"/api/jobs/{job_id}/visual-analysis?guest_id={app.state.test_guest_id}",{}))
+    second=asyncio.run(send("POST",f"/api/jobs/{job_id}/visual-analysis?guest_id={app.state.test_guest_id}",{}))
     assert first.status_code==202 and first.json()["id"]==second.json()["id"]
     async def inspect_result():
         async with app.router.lifespan_context(app):
             async with AsyncClient(transport=ASGITransport(app=app),base_url="http://test") as http:
-                return await http.get(f"/api/jobs/{job_id}/visual-analysis")
+                return await http.get(f"/api/jobs/{job_id}/visual-analysis",params={"guest_id":app.state.test_guest_id})
     failed=asyncio.run(inspect_result())
     assert failed.json()["status"]=="failed" and len(calls)==1
-    retry=asyncio.run(send("POST",f"/api/jobs/{job_id}/visual-analysis",{"retry":True}))
+    retry=asyncio.run(send("POST",f"/api/jobs/{job_id}/visual-analysis?guest_id={app.state.test_guest_id}",{"retry":True}))
     completed=asyncio.run(inspect_result())
     assert retry.status_code==202 and completed.json()["status"]=="completed" and len(calls)==2
     app.state.engine.dispose()
@@ -195,9 +196,9 @@ def test_missing_bedrock_config_does_not_affect_existing_job_api(tmp_path):
             with app.state.session_factory() as db:
                 guest=Guest(display_name="test"); db.add(guest); db.flush()
                 upload=Upload(guest_id=guest.id,filename="cooking.mp4",content_type="video/mp4",size_bytes=3,storage_path=str(tmp_path/"video.mp4")); db.add(upload); db.flush()
-                job=Job(upload_id=upload.id,status="completed",result={"frames":[{"timestamp_seconds":0,"path":"unused"}]}); db.add(job); db.commit(); job_id=job.id
+                job=Job(upload_id=upload.id,status="completed",result={"frames":[{"timestamp_seconds":0,"path":"unused"}]}); db.add(job); db.commit(); job_id=job.id; guest_id=guest.public_id
             async with AsyncClient(transport=ASGITransport(app=app),base_url="http://test") as http:
-                response=await http.post(f"/api/jobs/{job_id}/visual-analysis",json={})
+                response=await http.post(f"/api/jobs/{job_id}/visual-analysis",params={"guest_id":guest_id},json={})
                 existing=await http.get(f"/api/jobs/{job_id}")
                 return response,existing
     response,existing=asyncio.run(exercise())

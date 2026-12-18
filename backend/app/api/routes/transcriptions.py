@@ -1,6 +1,7 @@
 """Start and inspect Amazon Transcribe jobs without blocking HTTP requests."""
 from datetime import datetime, timezone
 from uuid import uuid4
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -16,11 +17,17 @@ from app.workers.transcription import run_transcription
 
 router = APIRouter()
 
-@router.post("/jobs/{job_id}/transcription", response_model=TranscriptRead, status_code=status.HTTP_202_ACCEPTED, tags=["transcription"])
-def start_transcription(job_id: str, request: Request, payload: TranscriptionRequest = TranscriptionRequest(), db: Session = Depends(get_session)) -> Transcript:
+
+def _owned_job(job_id: str, guest_id: UUID, db: Session) -> Job:
     job = db.get(Job, job_id)
-    if job is None:
-        raise HTTPException(404, "Processing job was not found")
+    if job is None or job.upload.guest is None or job.upload.guest.public_id != str(guest_id):
+        raise HTTPException(404, "Processing job was not found for this guest")
+    return job
+
+
+@router.post("/jobs/{job_id}/transcription", response_model=TranscriptRead, status_code=status.HTTP_202_ACCEPTED, tags=["transcription"])
+def start_transcription(job_id: str, request: Request, guest_id: UUID, payload: TranscriptionRequest = TranscriptionRequest(), db: Session = Depends(get_session)) -> Transcript:
+    job = _owned_job(job_id, guest_id, db)
     if job.status != "completed":
         raise HTTPException(409, "Local media preprocessing must complete before transcription")
     if db.query(PipelineRun).filter(PipelineRun.job_id == job_id, PipelineRun.status.in_(("queued", "processing"))).first():
@@ -93,9 +100,8 @@ def start_transcription(job_id: str, request: Request, payload: TranscriptionReq
     return transcript
 
 @router.get("/jobs/{job_id}/transcription", response_model=TranscriptRead, tags=["transcription"])
-def get_transcription(job_id: str, db: Session = Depends(get_session)) -> Transcript:
-    if db.get(Job, job_id) is None:
-        raise HTTPException(404, "Processing job was not found")
+def get_transcription(job_id: str, guest_id: UUID, db: Session = Depends(get_session)) -> Transcript:
+    _owned_job(job_id, guest_id, db)
     transcript = db.query(Transcript).filter(Transcript.job_id == job_id).one_or_none()
     if transcript is None:
         raise HTTPException(404, "Transcription has not been requested for this job")

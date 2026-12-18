@@ -1,23 +1,29 @@
+# Python backend generated files
+backend/.venv/
+backend/**/__pycache__/
+backend/.pytest_cache/
+backend/.env
+backend/.env.*
+!backend/.env.example
+backend/*.db
+backend/*.db-*
+backend/storage/uploads/*
+!backend/storage/uploads/.gitkeep
+backend/storage/audio/*
+!backend/storage/audio/.gitkeep
+backend/storage/frames/*
+!backend/storage/frames/.gitkeep
+
+# Frontend generated files
 node_modules/
 dist/
-.env
-.env.*
-!.env.example
+outputs/
 
-node_modules/
-dist/
-.env
-.env.*
-!.env.example
-
-# Python
+# Python generated files
 __pycache__/
 *.py[cod]
 .pytest_cache/
-.venv/
-venv/
 
-# Local backend data
-backend/storage/
+# Local databases
 *.db
-*.sqlite3
+*.db-*

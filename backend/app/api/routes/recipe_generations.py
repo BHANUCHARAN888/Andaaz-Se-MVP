@@ -13,6 +13,7 @@ from app.models.recipe import Recipe
 from app.models.recipe_generation import RecipeGeneration
 from app.models.pipeline_run import PipelineRun
 from app.schemas.recipe_generation import RecipeGenerationRead, RecipeGenerationRequest
+from app.services.demo_service import DEMO_RECIPE_MODEL_ID
 from app.services.visual_analysis_service import BedrockConfigurationError, validate_bedrock_settings
 from app.workers.recipe_generation import run_recipe_generation
 
@@ -49,21 +50,33 @@ def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenera
     if job.status != "completed":
         raise HTTPException(409, "Local media preprocessing must complete before recipe generation")
     transcript, analysis = job.transcript, job.visual_analysis
-    if transcript is None or transcript.status != "completed" or not transcript.segments:
-        raise HTTPException(409, "A completed transcript with speech segments is required")
+    has_audio = bool((job.result or {}).get("audio_path") or (job.result or {}).get("audio_extracted"))
+    if transcript is None:
+        if has_audio:
+            raise HTTPException(409, "A completed transcript is required before recipe generation")
+    elif transcript.status != "completed":
+        raise HTTPException(409, "Transcription must complete before recipe generation")
     if analysis is None or analysis.status != "completed" or not analysis.observations:
         raise HTTPException(409, "A completed visual analysis with observations is required")
     settings: Settings = request.app.state.settings
-    try:
-        validate_bedrock_settings(settings)
-    except BedrockConfigurationError as exc:
-        raise HTTPException(503, str(exc)) from exc
+    recipe_is_demo = settings.resolved_recipe_generation_provider() == "demo"
+    if not recipe_is_demo:
+        try:
+            validate_bedrock_settings(settings)
+        except BedrockConfigurationError as exc:
+            raise HTTPException(503, str(exc)) from exc
+    model_id = DEMO_RECIPE_MODEL_ID if recipe_is_demo else settings.aws_recipe_model_id
+    context = {
+        "dish_name": payload.dish_name,
+        "cook_name": payload.cook_name,
+        "language": payload.language,
+    }
     generation = db.query(RecipeGeneration).filter(RecipeGeneration.job_id == job_id).one_or_none()
     if generation is not None:
         if payload.retry:
             if generation.status != "failed":
                 raise HTTPException(409, "Only failed recipe generation can be explicitly retried")
-            changed = db.execute(update(RecipeGeneration).where(RecipeGeneration.id == generation.id, RecipeGeneration.status == "failed").values(status="queued", model_id=settings.aws_recipe_model_id, error_details=None, started_at=None, completed_at=None, updated_at=datetime.now(timezone.utc))).rowcount
+            changed = db.execute(update(RecipeGeneration).where(RecipeGeneration.id == generation.id, RecipeGeneration.status == "failed").values(status="queued", model_id=model_id, context=context, error_details=None, started_at=None, completed_at=None, updated_at=datetime.now(timezone.utc))).rowcount
             db.commit()
             if changed != 1:
                 db.refresh(generation)
@@ -72,7 +85,7 @@ def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenera
         else:
             return _response(generation, db.query(Recipe).filter(Recipe.job_id == job_id).one_or_none())
     else:
-        generation = RecipeGeneration(id=str(uuid4()), job_id=job_id, status="queued", model_id=settings.aws_recipe_model_id)
+        generation = RecipeGeneration(id=str(uuid4()), job_id=job_id, status="queued", model_id=model_id, context=context)
         db.add(generation)
         try:
             db.commit()

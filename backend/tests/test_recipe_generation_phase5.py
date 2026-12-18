@@ -83,32 +83,36 @@ def _database(tmp_path: Path):
 
 def test_worker_persists_recipe_steps_evidence_and_status(tmp_path, monkeypatch):
     engine, factory, generation_id, job_id = _database(tmp_path)
-    monkeypatch.setattr("app.workers.recipe_generation.generate_recipe_draft", lambda *args: draft())
-    run_recipe_generation(generation_id, factory, Settings())
-    with factory() as db:
-        record = db.get(RecipeGeneration, generation_id)
-        recipe = db.query(Recipe).filter_by(job_id=job_id).one()
-        assert record.status == "completed"
-        assert recipe.ingredients[1]["quantity_text"] == "thoda sa"
-        assert len(recipe.steps) == 2
-        assert recipe.steps[1].evidence[0].source_reference == "speech:2"
-        assert recipe.steps[1].evidence[1].source_reference == "visual:0"
-    engine.dispose()
+    try:
+        monkeypatch.setattr("app.workers.recipe_generation.generate_recipe_draft", lambda *args: draft())
+        run_recipe_generation(generation_id, factory, Settings())
+        with factory() as db:
+            record = db.get(RecipeGeneration, generation_id)
+            recipe = db.query(Recipe).filter_by(job_id=job_id).one()
+            assert record.status == "completed"
+            assert recipe.ingredients[1]["quantity_text"] == "thoda sa"
+            assert len(recipe.steps) == 2
+            assert recipe.steps[1].evidence[0].source_reference == "speech:2"
+            assert recipe.steps[1].evidence[1].source_reference == "visual:0"
+    finally:
+        engine.dispose()
 
 def test_worker_failure_is_persisted_and_can_be_retried(tmp_path, monkeypatch):
     engine, factory, generation_id, _ = _database(tmp_path)
-    monkeypatch.setattr("app.workers.recipe_generation.generate_recipe_draft", lambda *args: (_ for _ in ()).throw(ValueError("bad model output")))
-    run_recipe_generation(generation_id, factory, Settings())
-    with factory() as db:
-        record = db.get(RecipeGeneration, generation_id)
-        assert record.status == "failed" and "bad model output" in record.error_details
-        record.status = "queued"; record.error_details = None; db.commit()
-    monkeypatch.setattr("app.workers.recipe_generation.generate_recipe_draft", lambda *args: draft())
-    run_recipe_generation(generation_id, factory, Settings())
-    with factory() as db:
-        assert db.get(RecipeGeneration, generation_id).status == "completed"
-        assert db.query(Recipe).filter_by(job_id=_).count() == 1
-    engine.dispose()
+    try:
+        monkeypatch.setattr("app.workers.recipe_generation.generate_recipe_draft", lambda *args: (_ for _ in ()).throw(ValueError("bad model output")))
+        run_recipe_generation(generation_id, factory, Settings())
+        with factory() as db:
+            record = db.get(RecipeGeneration, generation_id)
+            assert record.status == "failed" and "bad model output" in record.error_details
+            record.status = "queued"; record.error_details = None; db.commit()
+        monkeypatch.setattr("app.workers.recipe_generation.generate_recipe_draft", lambda *args: draft())
+        run_recipe_generation(generation_id, factory, Settings())
+        with factory() as db:
+            assert db.get(RecipeGeneration, generation_id).status == "completed"
+            assert db.query(Recipe).filter_by(job_id=_).count() == 1
+    finally:
+        engine.dispose()
 
 class QueueRecorder:
     def __init__(self): self.tasks = []
@@ -120,52 +124,167 @@ def _request(settings, queue):
 
 def test_recipe_api_queues_once_returns_existing_and_gets_persisted_result(tmp_path):
     engine, factory, generation_id, job_id = _database(tmp_path)
-    queue = QueueRecorder(); settings = Settings(aws_region="ap-south-1")
-    request = _request(settings, queue); request.app.state.session_factory = factory
-    with factory() as db:
-        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
-        db.delete(db.get(RecipeGeneration, generation_id)); db.commit()
-        first = start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
-        second = start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
-        assert first["status"] == "queued" and second["id"] == first["id"]
-        assert len(queue.tasks) == 1
-        assert get_recipe_generation(job_id, guest_id, db)["id"] == first["id"]
-    engine.dispose()
+    try:
+        queue = QueueRecorder(); settings = Settings(aws_region="ap-south-1")
+        request = _request(settings, queue); request.app.state.session_factory = factory
+        with factory() as db:
+            guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
+            db.delete(db.get(RecipeGeneration, generation_id)); db.commit()
+            first = start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
+            second = start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
+            assert first["status"] == "queued" and second["id"] == first["id"]
+            assert len(queue.tasks) == 1
+            assert get_recipe_generation(job_id, guest_id, db)["id"] == first["id"]
+    finally:
+        engine.dispose()
 
 def test_recipe_api_rejects_missing_transcript_before_queueing(tmp_path):
     engine, factory, generation_id, job_id = _database(tmp_path)
-    queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
-    request.app.state.session_factory = factory
-    with factory() as db:
-        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
-        from app.models import Transcript
-        db.query(Transcript).filter_by(job_id=job_id).one().status = "failed"; db.commit()
-        with pytest.raises(HTTPException) as error:
-            start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
-        assert error.value.status_code == 409 and not queue.tasks
-    engine.dispose()
+    try:
+        queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
+        request.app.state.session_factory = factory
+        with factory() as db:
+            guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
+            from app.models import Transcript
+            db.query(Transcript).filter_by(job_id=job_id).one().status = "failed"; db.commit()
+            with pytest.raises(HTTPException) as error:
+                start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
+            assert error.value.status_code == 409 and not queue.tasks
+    finally:
+        engine.dispose()
 
 def test_recipe_api_rejects_missing_visual_analysis_before_queueing(tmp_path):
     engine, factory, generation_id, job_id = _database(tmp_path)
-    queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
-    request.app.state.session_factory = factory
-    with factory() as db:
-        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
-        from app.models import VisualAnalysis
-        db.query(VisualAnalysis).filter_by(job_id=job_id).one().status = "failed"; db.commit()
-        with pytest.raises(HTTPException) as error:
-            start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
-        assert error.value.status_code == 409 and not queue.tasks
-    engine.dispose()
+    try:
+        queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
+        request.app.state.session_factory = factory
+        with factory() as db:
+            guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
+            from app.models import VisualAnalysis
+            db.query(VisualAnalysis).filter_by(job_id=job_id).one().status = "failed"; db.commit()
+            with pytest.raises(HTTPException) as error:
+                start_recipe_generation(job_id, request, RecipeGenerationRequest(), guest_id, db)
+            assert error.value.status_code == 409 and not queue.tasks
+    finally:
+        engine.dispose()
 
 def test_recipe_api_failed_generation_can_be_retried(tmp_path):
     engine, factory, generation_id, job_id = _database(tmp_path)
-    queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
-    request.app.state.session_factory = factory
-    with factory() as db:
-        guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
-        record = db.get(RecipeGeneration, generation_id); record.status = "failed"; record.error_details = "retry me"; db.commit()
-        result = start_recipe_generation(job_id, request, RecipeGenerationRequest(retry=True), guest_id, db)
-        assert result["status"] == "queued" and result["error_details"] is None
-        assert len(queue.tasks) == 1
-    engine.dispose()
+    try:
+        queue = QueueRecorder(); request = _request(Settings(aws_region="ap-south-1"), queue)
+        request.app.state.session_factory = factory
+        with factory() as db:
+            guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
+            record = db.get(RecipeGeneration, generation_id); record.status = "failed"; record.error_details = "retry me"; db.commit()
+            result = start_recipe_generation(job_id, request, RecipeGenerationRequest(retry=True), guest_id, db)
+            assert result["status"] == "queued" and result["error_details"] is None
+            assert len(queue.tasks) == 1
+    finally:
+        engine.dispose()
+
+
+def test_recipe_api_persists_supplied_and_optional_context_and_propagates_to_recipe(tmp_path, monkeypatch):
+    import asyncio
+    from httpx import ASGITransport, AsyncClient
+    from app.main import create_app
+
+    settings = Settings(
+        database_url=f"sqlite:///{tmp_path / 'context.sqlite'}",
+        aws_region="ap-south-1",
+    )
+    app = create_app(settings)
+    monkeypatch.setattr("app.workers.recipe_generation.generate_recipe_draft", lambda *args: draft())
+
+    async def exercise() -> None:
+        async with app.router.lifespan_context(app):
+            with app.state.session_factory() as db:
+                guest = Guest(display_name="Cook")
+                db.add(guest)
+                db.flush()
+                upload = Upload(
+                    guest_id=guest.id,
+                    filename="halwa.mp4",
+                    content_type="video/mp4",
+                    size_bytes=10,
+                    storage_path=str(tmp_path / "halwa.mp4"),
+                )
+                db.add(upload)
+                db.flush()
+                job_with_ctx = Job(upload_id=upload.id, status="completed", result={"frames": []})
+                job_default = Job(upload_id=upload.id, status="completed", result={"frames": []})
+                db.add_all([job_with_ctx, job_default])
+                db.flush()
+                for job in (job_with_ctx, job_default):
+                    db.add(Transcript(job_id=job.id, status="completed", text="thoda sa", segments=evidence()[0]))
+                    db.add(VisualAnalysis(job_id=job.id, status="completed", model_id="mock", observations=evidence()[1]))
+                db.commit()
+                guest_id, job_ctx_id, job_def_id = guest.public_id, job_with_ctx.id, job_default.id
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                res_ctx = await client.post(
+                    f"/api/jobs/{job_ctx_id}/recipe-generation",
+                    params={"guest_id": guest_id},
+                    json={"dish_name": "Nani Halwa", "cook_name": "Nani", "language": "Hindi"},
+                )
+                assert res_ctx.status_code == 202
+
+                res_def = await client.post(
+                    f"/api/jobs/{job_def_id}/recipe-generation",
+                    params={"guest_id": guest_id},
+                    json={},
+                )
+                assert res_def.status_code == 202
+
+                for _ in range(40):
+                    s1 = (await client.get(f"/api/jobs/{job_ctx_id}/recipe-generation", params={"guest_id": guest_id})).json()
+                    s2 = (await client.get(f"/api/jobs/{job_def_id}/recipe-generation", params={"guest_id": guest_id})).json()
+                    if s1["status"] == "completed" and s2["status"] == "completed":
+                        break
+                    await asyncio.sleep(0.05)
+
+            with app.state.session_factory() as db:
+                gen_ctx = db.query(RecipeGeneration).filter_by(job_id=job_ctx_id).one()
+                assert gen_ctx.context == {"dish_name": "Nani Halwa", "cook_name": "Nani", "language": "Hindi"}
+                recipe_ctx = db.query(Recipe).filter_by(job_id=job_ctx_id).one()
+                assert recipe_ctx.title == "Nani Halwa"
+                assert recipe_ctx.cook_name == "Nani"
+                assert recipe_ctx.language == "Hindi"
+
+                gen_def = db.query(RecipeGeneration).filter_by(job_id=job_def_id).one()
+                assert gen_def.context == {"dish_name": None, "cook_name": None, "language": "English"}
+                recipe_def = db.query(Recipe).filter_by(job_id=job_def_id).one()
+                assert recipe_def.title == "Gajar ka halwa"
+                assert recipe_def.cook_name is None
+                assert recipe_def.language == "English"
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        app.state.engine.dispose()
+
+
+def test_recipe_api_retry_updates_persisted_context(tmp_path):
+    engine, factory, generation_id, job_id = _database(tmp_path)
+    try:
+        queue = QueueRecorder()
+        request = _request(Settings(aws_region="ap-south-1"), queue)
+        request.app.state.session_factory = factory
+        with factory() as db:
+            guest_id = UUID(db.get(Job, job_id).upload.guest.public_id)
+            record = db.get(RecipeGeneration, generation_id)
+            record.status = "failed"
+            record.context = {"dish_name": "Old Dish", "cook_name": "Old Cook", "language": "English"}
+            db.commit()
+
+            result = start_recipe_generation(
+                job_id,
+                request,
+                RecipeGenerationRequest(retry=True, dish_name="New Dish", cook_name="Amma", language="Telugu"),
+                guest_id,
+                db,
+            )
+            assert result["status"] == "queued"
+            db.refresh(record)
+            assert record.context == {"dish_name": "New Dish", "cook_name": "Amma", "language": "Telugu"}
+    finally:
+        engine.dispose()

@@ -22,7 +22,7 @@ export function HomePage() {
       </div>
       <div className="hero-art">
         <img src="https://images.unsplash.com/photo-1556911220-e15b29be8c8f?auto=format&fit=crop&w=1300&q=85" alt="A warm, sunlit home kitchen"/>
-        <div className="note-card"><span className="note-icon"><Play size={13} fill="currentColor"/></span><span><small>Nani says</small><strong>“Thoda sa aur…”</strong></span><span className="sound-bars" aria-label="Audio cue"><i/><i/><i/><i/><i/><i/><i/><i/><i/></span></div>
+        <div className="note-card"><span className="note-icon"><Play size={13} fill="currentColor"/></span><span><small>Illustrative example · not evidence</small><strong>“Thoda sa aur…”</strong></span><span className="sound-bars" aria-hidden="true"><i/><i/><i/><i/><i/><i/><i/><i/><i/></span></div>
         <div className="hero-stamp"><span>FAMILY<br/>RECIPES</span><span className="stamp-heart">♡</span></div>
       </div>
     </section>

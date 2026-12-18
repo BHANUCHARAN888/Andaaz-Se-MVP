@@ -9,7 +9,9 @@ from app.models.transcript import Transcript
 from app.models.visual_analysis import VisualAnalysis
 from app.models.recipe_generation import RecipeGeneration
 from app.models.recipe import Recipe
+from app.services.demo_service import DEMO_RECIPE_MODEL_ID, DEMO_VISUAL_MODEL_ID
 from app.services.errors import public_error
+from app.services.visual_analysis_service import resolve_visual_analysis_provider
 from app.workers.transcription import run_transcription
 from app.workers.visual_analysis import run_visual_analysis
 from app.workers.recipe_generation import run_recipe_generation
@@ -18,6 +20,11 @@ logger = logging.getLogger(__name__)
 
 def _now():
     return datetime.now(timezone.utc)
+
+
+def _has_extractable_audio(job: Job) -> bool:
+    result = job.result or {}
+    return bool(result.get("audio_path") or result.get("audio_extracted"))
 
 def _set_stage(factory: sessionmaker[Session], run_id: str, stage: str) -> None:
     with factory() as db:
@@ -47,16 +54,26 @@ def _prepare_record(factory: sessionmaker[Session], run_id: str, stage: str, set
             elif record.status != "completed" and record.status != "queued":
                 raise RuntimeError("Transcription is already active outside this pipeline")
         elif stage == "visual_analysis":
+            visual_provider = resolve_visual_analysis_provider(settings)
+            visual_model_id = (
+                DEMO_VISUAL_MODEL_ID
+                if visual_provider == "demo"
+                else settings.ollama_vision_model
+                if visual_provider == "ollama"
+                else settings.aws_bedrock_model_id
+            )
             record = db.query(VisualAnalysis).filter_by(job_id=job.id).one_or_none()
             if record is None:
-                record = VisualAnalysis(job_id=job.id, status="queued", model_id=settings.aws_bedrock_model_id)
+                record = VisualAnalysis(job_id=job.id, status="queued", model_id=visual_model_id)
                 db.add(record)
             elif record.status == "failed":
                 record.status = "queued"; record.observations = None; record.error_details = None
-                record.started_at = None; record.completed_at = None; record.model_id = settings.aws_bedrock_model_id
+                record.started_at = None; record.completed_at = None; record.model_id = visual_model_id
             elif record.status != "completed" and record.status != "queued":
                 raise RuntimeError("Visual analysis is already active outside this pipeline")
         else:
+            recipe_is_demo = settings.resolved_recipe_generation_provider() == "demo"
+            recipe_model_id = DEMO_RECIPE_MODEL_ID if recipe_is_demo else settings.aws_recipe_model_id
             record = db.query(RecipeGeneration).filter_by(job_id=job.id).one_or_none()
             if record is None:
                 if db.query(Recipe).filter_by(job_id=job.id).first():
@@ -65,14 +82,15 @@ def _prepare_record(factory: sessionmaker[Session], run_id: str, stage: str, set
                     run.updated_at = _now()
                     db.commit()
                     return "", record_status
-                record = RecipeGeneration(job_id=job.id, status="queued", model_id=settings.aws_recipe_model_id)
+                record = RecipeGeneration(job_id=job.id, status="queued", model_id=recipe_model_id, context=run.context or {})
                 db.add(record)
             elif record.status == "completed" and db.query(Recipe).filter_by(job_id=job.id).first() is None:
                 record.status = "failed"
                 record.error_details = "The completed generation record has no saved recipe."
             if record is not None and record.status == "failed":
                 record.status = "queued"; record.error_details = None
-                record.started_at = None; record.completed_at = None; record.model_id = settings.aws_recipe_model_id
+                record.started_at = None; record.completed_at = None; record.model_id = recipe_model_id
+                record.context = dict(run.context or {})
             elif record is not None and record.status not in {"completed", "queued"}:
                 raise RuntimeError("Recipe generation is already active outside this pipeline")
         run.stage = stage
@@ -107,6 +125,8 @@ def run_pipeline(run_id: str, factory: sessionmaker[Session], settings: Settings
             db.commit()
 
         for current_stage in ("transcription", "visual_analysis", "recipe_generation"):
+            if current_stage == "transcription" and not _has_extractable_audio(job):
+                continue
             existing_status = _stage_status(factory, current_stage, job.id)
             if existing_status == "completed":
                 continue

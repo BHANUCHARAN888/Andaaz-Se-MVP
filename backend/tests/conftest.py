@@ -18,8 +18,8 @@ if sys.platform == "win32":
 
 
 @pytest.fixture
-def test_app(tmp_path: Path) -> FastAPI:
-    return create_app(
+def test_app(tmp_path: Path) -> Iterator[FastAPI]:
+    app = create_app(
         Settings(
             app_name="Andaaz Se API Test",
             environment="development",
@@ -28,6 +28,10 @@ def test_app(tmp_path: Path) -> FastAPI:
             cors_origins=("http://localhost:5173",),
         )
     )
+    try:
+        yield app
+    finally:
+        app.state.engine.dispose()
 
 
 def request_app(

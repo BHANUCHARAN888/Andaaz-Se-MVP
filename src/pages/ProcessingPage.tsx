@@ -1,20 +1,116 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { AlertCircle, Check, LoaderCircle, Sparkles } from 'lucide-react'
 import { useVideoFlow } from '../context/VideoContext'
-import { processingStages, runDemoProcessing } from '../services/processing'
+import { api, type Capabilities, type Job, type Pipeline } from '../services/api'
+import { describeProcessingProviders } from '../services/providerStatus'
+import {
+  PROCESSING_STAGES,
+  executeProcessingRetry,
+  runProcessingFlow,
+  stageIndex,
+} from '../services/processingFlow'
 import { Button } from '../components/Button'
 
 export function ProcessingPage() {
-  const { id = 'recipe' } = useParams(), navigate = useNavigate(), { video, recipeContext } = useVideoFlow()
-  const [stage, setStage] = useState(-1), [error, setError] = useState(''), [attempt, setAttempt] = useState(0)
-  useEffect(() => { if (!video) navigate('/upload', { replace: true }) }, [video, navigate])
+  const { id = '' } = useParams(), navigate = useNavigate(), { activeRun, setActiveRun, refreshGuest } = useVideoFlow()
+  const [job, setJob] = useState<Job>(), [pipeline, setPipeline] = useState<Pipeline>(), [capabilities, setCapabilities] = useState<Capabilities>(), [error, setError] = useState(''), [attempt, setAttempt] = useState(0), [busy, setBusy] = useState(true)
+  const runSequenceRef = useRef(0)
+  const navigatedRef = useRef(false)
+  const context = activeRun?.context
+
   useEffect(() => {
-    if (!video) return
-    const controller = new AbortController()
-    setError(''); setStage(-1)
-    runDemoProcessing({ video: video.file, ...recipeContext }, setStage, controller.signal).then(() => navigate(`/recipes/${id}`, { replace: true })).catch(reason => { if (!controller.signal.aborted) { setError(reason instanceof Error ? reason.message : 'The demo run could not be completed.'); setStage(-1) } })
-    return () => controller.abort()
-  }, [video, recipeContext, id, navigate, attempt])
-  return <section className="processing-page"><span className="eyebrow"><Sparkles size={15}/> A little kitchen magic</span><div className="processing-orbit"><span><Sparkles size={27}/></span></div><h1>Putting the pieces<br/><em>together.</em></h1><p className="processing-lede">We’re walking through the recipe steps in a local demo. This is simulated progress, not AI analysis of your video.</p><ol className="stage-list">{processingStages.map((name,index)=><li key={name} className={index < stage ? 'stage-done' : index === stage && !error ? 'stage-active' : ''}><span className="stage-icon">{index < stage ? <Check size={15}/> : index === stage && !error ? <LoaderCircle size={15}/> : <span>{String(index + 1).padStart(2,'0')}</span>}</span><span>{name}</span>{index===stage && !error && <small>In progress</small>}</li>)}</ol>{error && <div className="processing-error" role="alert"><AlertCircle size={18}/><div><strong>We couldn’t finish this demo run.</strong><p>{error}</p><Button onClick={()=>setAttempt(value=>value+1)}>Try again</Button></div></div>}<p className="demo-label">Demo processing · no video leaves this browser</p></section>
+    navigatedRef.current = false
+  }, [id])
+
+  const retry = useCallback(async () => {
+    if (!activeRun) return
+    setError(''); setBusy(true)
+    try {
+      await executeProcessingRetry({
+        jobId: id,
+        guestId: activeRun.guestId,
+        jobStatus: job?.status,
+        pipelineStatus: pipeline?.status,
+        context: activeRun.context,
+        deps: {
+          refreshGuest,
+          retryJob: api.retryJob,
+          startPipeline: api.startPipeline,
+        },
+        callbacks: {
+          onJobRetried: retried => { setJob(retried); setPipeline(undefined) },
+          onPipelineRetried: retried => { setPipeline(retried) },
+        },
+      })
+      setAttempt(value => value + 1)
+    } catch (reason) {
+      setBusy(false)
+      setError(reason instanceof Error ? reason.message : 'Could not retry processing.')
+    }
+  }, [activeRun, job?.status, pipeline?.status, id, refreshGuest])
+
+  useEffect(() => {
+    let active = true
+    void api.capabilities().then(value => {
+      if (active) setCapabilities(value)
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (!activeRun || !activeRun.job || activeRun.job.id !== id) { navigate('/upload', { replace: true }); return }
+    const controller = new AbortController(), signal = controller.signal
+    const sequence = ++runSequenceRef.current
+    let live = true
+    const isCurrent = () => live && !signal.aborted && runSequenceRef.current === sequence
+    const run = async () => {
+      setBusy(true); setError('')
+      try {
+        await runProcessingFlow({
+          jobId: id,
+          guestId: activeRun.guestId,
+          context: activeRun.context,
+          signal,
+          deps: {
+            refreshGuest,
+            getJob: api.getJob,
+            getPipeline: api.getPipeline,
+            startPipeline: api.startPipeline,
+          },
+          callbacks: {
+            isCurrent,
+            onJob: nextJob => setJob(nextJob),
+            onPipeline: nextPipeline => setPipeline(nextPipeline),
+            onCompleted: completedPipeline => {
+              setPipeline(completedPipeline)
+              setBusy(false)
+            },
+            onNavigate: recipeId => {
+              if (navigatedRef.current) return
+              navigatedRef.current = true
+              const updatedRun = { ...activeRun, context: context! }
+              setActiveRun(updatedRun)
+              navigate(`/recipes/${recipeId}`, { replace: true })
+            },
+            onFailure: message => {
+              setError(message)
+              setBusy(false)
+            },
+          },
+        })
+      } catch (reason) {
+        if (isCurrent()) {
+          setError(reason instanceof Error ? reason.message : 'Could not check processing status.')
+          setBusy(false)
+        }
+      }
+    }
+    void run()
+    return () => { live = false; controller.abort() }
+  }, [id, activeRun?.job?.id, activeRun?.guestId, attempt, navigate, setActiveRun, refreshGuest])
+
+  const current = stageIndex(job, pipeline)
+  const completed = pipeline?.status === 'completed' && !error
+  return <section className="processing-page"><span className="eyebrow"><Sparkles size={15}/> Your recipe is taking shape</span><div className="processing-orbit"><span>{busy ? <LoaderCircle size={27}/> : <Sparkles size={27}/>}</span></div><h1>Putting the pieces<br/><em>together.</em></h1><p className="processing-lede">Andaaz Se is processing this video through its backend pipeline. Each step below reflects the status confirmed by the server.</p>{job?.status === 'completed' && !pipeline && busy && <p className="page-status" role="status">Video preparation is complete. Starting the recipe pipeline…</p>}{completed && <p className="page-status" role="status">All processing stages complete. Opening your recipe…</p>}<ol className="stage-list">{PROCESSING_STAGES.map((name, index) => <li key={name} className={index < current ? 'stage-done' : index === current && busy ? 'stage-active' : ''}><span className="stage-icon">{index < current ? <Check size={15}/> : index === current && busy ? <LoaderCircle size={15}/> : <span>{String(index + 1).padStart(2, '0')}</span>}</span><span>{name}</span>{index === current && busy && <small>In progress</small>}</li>)}</ol>{error && <div className="processing-error" role="alert"><AlertCircle size={18}/><div><strong>Processing needs attention.</strong><p>{error}</p><Button onClick={() => void retry()}>Retry processing</Button></div></div>}<p className="demo-label">{describeProcessingProviders(capabilities)}</p></section>
 }

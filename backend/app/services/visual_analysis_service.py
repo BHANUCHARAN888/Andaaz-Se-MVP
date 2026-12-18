@@ -7,17 +7,62 @@ import numpy as np
 from pydantic import ValidationError
 from app.schemas.visual_analysis import VisualObservation
 
+VALID_VISUAL_ANALYSIS_PROVIDERS = {"ollama", "aws_bedrock", "demo"}
+
+
 class VisualAnalysisError(RuntimeError):
     pass
 
-class BedrockConfigurationError(VisualAnalysisError):
+class VisualAnalysisConfigurationError(VisualAnalysisError):
+    pass
+
+class BedrockConfigurationError(VisualAnalysisConfigurationError):
     pass
 
 class FramePreparationError(VisualAnalysisError):
     pass
 
 
+def resolve_visual_analysis_provider(settings) -> str:
+    if hasattr(settings, "resolved_visual_analysis_provider"):
+        provider = settings.resolved_visual_analysis_provider()
+    elif getattr(settings, "visual_analysis_provider", None):
+        provider = str(settings.visual_analysis_provider).strip().lower()
+    else:
+        provider = "ollama" if getattr(settings, "local_demo_mode", False) else "aws_bedrock"
+    if provider not in VALID_VISUAL_ANALYSIS_PROVIDERS:
+        raise VisualAnalysisConfigurationError(
+            f"VISUAL_ANALYSIS_PROVIDER must be one of {', '.join(sorted(VALID_VISUAL_ANALYSIS_PROVIDERS))}"
+        )
+    return provider
+
+
+def validate_visual_analysis_settings(settings) -> str:
+    provider = resolve_visual_analysis_provider(settings)
+    if provider == "demo":
+        return provider
+    if provider == "ollama":
+        from app.services.ollama_vision_service import validate_ollama_settings
+
+        validate_ollama_settings(settings)
+        return provider
+    validate_bedrock_settings(settings)
+    return provider
+
+
 def validate_bedrock_settings(settings) -> None:
+    visual_provider = (
+        settings.resolved_visual_analysis_provider()
+        if hasattr(settings, "resolved_visual_analysis_provider")
+        else ("demo" if getattr(settings, "local_demo_mode", False) else "aws_bedrock")
+    )
+    recipe_provider = (
+        settings.resolved_recipe_generation_provider()
+        if hasattr(settings, "resolved_recipe_generation_provider")
+        else ("demo" if getattr(settings, "local_demo_mode", False) else "aws_strands")
+    )
+    if visual_provider != "aws_bedrock" and recipe_provider != "aws_strands":
+        return
     if not settings.aws_region:
         raise BedrockConfigurationError("AWS_REGION is required to start visual analysis")
     if not settings.aws_bedrock_model_id:

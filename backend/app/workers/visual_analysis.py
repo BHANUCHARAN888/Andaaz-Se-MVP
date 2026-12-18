@@ -6,12 +6,15 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.core.config import Settings
 from app.models.visual_analysis import VisualAnalysis
 from app.services.aws_clients import create_bedrock_runtime_client
+from app.services.demo_service import DEMO_VISUAL_MODEL_ID, build_demo_visual_observation
+from app.services.ollama_vision_service import OllamaVisionSession
 from app.services.visual_analysis_service import (
     VisualAnalysisError,
     analyze_frame,
     prepare_frame_image,
+    resolve_visual_analysis_provider,
     select_frames,
-    validate_bedrock_settings,
+    validate_visual_analysis_settings,
 )
 from app.services.errors import public_error
 
@@ -32,6 +35,18 @@ def _fail(db: Session, analysis_id: str, message: str) -> None:
         db.commit()
 
 
+def _append_observation(db: Session, analysis: VisualAnalysis, timestamp: float, source: Path, observation) -> None:
+    results = list(analysis.observations or [])
+    results.append({
+        "timestamp_seconds": timestamp,
+        "frame_path": str(source),
+        "observation": observation.model_dump(),
+    })
+    analysis.observations = results
+    analysis.updated_at = _now()
+    db.commit()
+
+
 def run_visual_analysis(analysis_id: str, session_factory: sessionmaker[Session], settings: Settings) -> None:
     with session_factory() as db:
         analysis = db.get(VisualAnalysis, analysis_id)
@@ -39,7 +54,8 @@ def run_visual_analysis(analysis_id: str, session_factory: sessionmaker[Session]
             return
         job = analysis.job
         try:
-            validate_bedrock_settings(settings)
+            provider = resolve_visual_analysis_provider(settings)
+            validate_visual_analysis_settings(settings)
             frames = (job.result or {}).get("frames", [])
             if not frames:
                 raise VisualAnalysisError("Preprocessed job contains no sampled frames")
@@ -48,45 +64,67 @@ def run_visual_analysis(analysis_id: str, session_factory: sessionmaker[Session]
                 source = Path(frame["path"]).resolve()
                 if not source.is_relative_to(frame_root) or not source.is_file():
                     raise VisualAnalysisError("A sampled frame is missing or outside configured frame storage")
-            selected = select_frames(
-                frames,
-                max_frames=settings.aws_bedrock_max_frames,
-                min_gap_seconds=settings.aws_bedrock_min_frame_gap_seconds,
-                duplicate_threshold=settings.aws_bedrock_duplicate_threshold,
-            )
+            if provider == "ollama":
+                selected = select_frames(
+                    frames,
+                    max_frames=settings.ollama_max_frames,
+                    min_gap_seconds=settings.ollama_min_frame_gap_seconds,
+                    duplicate_threshold=settings.ollama_duplicate_threshold,
+                )
+            else:
+                selected = select_frames(
+                    frames,
+                    max_frames=settings.aws_bedrock_max_frames,
+                    min_gap_seconds=settings.aws_bedrock_min_frame_gap_seconds,
+                    duplicate_threshold=settings.aws_bedrock_duplicate_threshold,
+                )
             if not selected:
                 raise VisualAnalysisError("No valid sampled frames were selected for visual analysis")
+            model_id = (
+                DEMO_VISUAL_MODEL_ID
+                if provider == "demo"
+                else settings.ollama_vision_model
+                if provider == "ollama"
+                else settings.aws_bedrock_model_id
+            )
             analysis.status = "processing"
-            analysis.model_id = settings.aws_bedrock_model_id
+            analysis.model_id = model_id
             analysis.observations = []
             analysis.error_details = None
             analysis.started_at = _now()
             analysis.updated_at = _now()
             db.commit()
-            client = create_bedrock_runtime_client(settings.aws_region)
-            for frame in selected:
-                source = Path(frame["path"]).resolve()
-                timestamp = float(frame["timestamp_seconds"])
-                image_bytes = prepare_frame_image(
-                    source,
-                    max_dimension=settings.aws_bedrock_max_image_dimension,
-                    max_bytes=settings.aws_bedrock_max_image_bytes,
-                )
-                observation = analyze_frame(
-                    client,
-                    model_id=settings.aws_bedrock_model_id,
-                    image_bytes=image_bytes,
-                    timestamp_seconds=timestamp,
-                )
-                results = list(analysis.observations or [])
-                results.append({
-                    "timestamp_seconds": timestamp,
-                    "frame_path": str(source),
-                    "observation": observation.model_dump(),
-                })
-                analysis.observations = results
-                analysis.updated_at = _now()
-                db.commit()
+            if provider == "ollama":
+                with OllamaVisionSession(settings) as ollama_session:
+                    ollama_session.ensure_model_ready()
+                    for frame in selected:
+                        source = Path(frame["path"]).resolve()
+                        timestamp = float(frame["timestamp_seconds"])
+                        observation = ollama_session.analyze_frame(source, timestamp_seconds=timestamp)
+                        _append_observation(db, analysis, timestamp, source, observation)
+            elif provider == "demo":
+                for index, frame in enumerate(selected):
+                    source = Path(frame["path"]).resolve()
+                    timestamp = float(frame["timestamp_seconds"])
+                    observation = build_demo_visual_observation(timestamp, frame_index=index)
+                    _append_observation(db, analysis, timestamp, source, observation)
+            else:
+                client = create_bedrock_runtime_client(settings.aws_region)
+                for frame in selected:
+                    source = Path(frame["path"]).resolve()
+                    timestamp = float(frame["timestamp_seconds"])
+                    image_bytes = prepare_frame_image(
+                        source,
+                        max_dimension=settings.aws_bedrock_max_image_dimension,
+                        max_bytes=settings.aws_bedrock_max_image_bytes,
+                    )
+                    observation = analyze_frame(
+                        client,
+                        model_id=settings.aws_bedrock_model_id,
+                        image_bytes=image_bytes,
+                        timestamp_seconds=timestamp,
+                    )
+                    _append_observation(db, analysis, timestamp, source, observation)
             analysis.status = "completed"
             analysis.completed_at = _now()
             analysis.updated_at = _now()

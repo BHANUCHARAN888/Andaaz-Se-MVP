@@ -1,17 +1,52 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
-import type { RecipeContext, VideoSelection } from '../types'
-import type { Recipe } from '../types'
-const SAVED_KEY = 'andaaz-se:saved-recipes'
-function loadSaved(): Recipe[] { try { const value: unknown = JSON.parse(localStorage.getItem(SAVED_KEY) ?? '[]'); return Array.isArray(value) ? value as Recipe[] : [] } catch { return [] } }
-interface State { video: VideoSelection | null; recipeContext: RecipeContext; savedRecipes: Recipe[]; setVideo: (v: VideoSelection | null) => void; setRecipeContext: (c: RecipeContext) => void; saveRecipe: (r: Recipe) => void }
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { OutputLanguage, RecipeContext, VideoSelection } from '../types'
+import { api, type Guest, type Job, type UploadRecord } from '../services/api'
+import { createGuestResolver } from '../services/guestIdentity'
+
+const GUEST_KEY = 'andaaz-se:guest-id'
+const RUN_KEY = 'andaaz-se:active-run'
+export interface ActiveRun { guestId: string; upload: UploadRecord; job: Job | null; context: RecipeContext }
+const guestStorage = {
+  getItem: (key: string) => window.localStorage.getItem(key),
+  setItem: (key: string, value: string) => window.localStorage.setItem(key, value),
+  removeItem: (key: string) => window.localStorage.removeItem(key),
+}
+const ensureGuest = createGuestResolver(api, guestStorage, GUEST_KEY)
+function loadRun(): ActiveRun | null { try { return JSON.parse(sessionStorage.getItem(RUN_KEY) ?? 'null') as ActiveRun | null } catch { return null } }
+interface State {
+  video: VideoSelection | null; recipeContext: RecipeContext; activeRun: ActiveRun | null; guest: Guest | null; guestError: string; guestLoading: boolean;
+  setVideo: (video: VideoSelection | null) => void; setRecipeContext: (context: RecipeContext) => void;
+  setActiveRun: (run: ActiveRun | null) => void; refreshGuest: (fallbackId?: string) => Promise<Guest>
+}
 const Context = createContext<State | null>(null)
 export function VideoProvider({ children }: { children: ReactNode }) {
   const [video, setVideoState] = useState<VideoSelection | null>(null)
-  const [recipeContext, setRecipeContext] = useState<RecipeContext>({ dishName: '', cookName: '', language: 'English' })
-  const [savedRecipes, setSavedRecipes] = useState<Recipe[]>(loadSaved)
-  const setVideo = (next: VideoSelection | null) => { setVideoState(current => { if (current?.url && current.url !== next?.url) URL.revokeObjectURL(current.url); return next }) }
+  const [activeRun, setRunState] = useState<ActiveRun | null>(loadRun)
+  const [recipeContext, setRecipeContext] = useState<RecipeContext>(() => activeRun?.context ?? { dishName: '', cookName: '', language: 'English' })
+  const [guest, setGuest] = useState<Guest | null>(null), [guestError, setGuestError] = useState(''), [guestLoading, setGuestLoading] = useState(true)
+  const refreshGuest = useCallback(async (fallbackId?: string) => {
+    setGuestLoading(true)
+    try {
+      setGuestError('')
+      await api.health()
+      const result = await ensureGuest(fallbackId)
+      setGuest(result)
+      setRunState(current => {
+        if (!current || current.guestId === result.id) return current
+        const updated = { ...current, guestId: result.id }
+        try { sessionStorage.setItem(RUN_KEY, JSON.stringify(updated)) } catch { /* In-memory session remains usable. */ }
+        return updated
+      })
+      return result
+    } catch (error) { setGuest(null); const message = error instanceof Error ? error.message : 'Could not connect to the backend.'; setGuestError(message); throw error }
+    finally { setGuestLoading(false) }
+  }, [])
+  useEffect(() => { void refreshGuest(activeRun?.guestId).catch(() => undefined) }, [refreshGuest, activeRun?.guestId])
+  const setVideo = useCallback((next: VideoSelection | null) => setVideoState(current => { if (current?.url && current.url !== next?.url) URL.revokeObjectURL(current.url); return next }), [])
   useEffect(() => () => { if (video?.url) URL.revokeObjectURL(video.url) }, [video?.url])
-  const saveRecipe = (recipe: Recipe) => setSavedRecipes(current => { const next = [recipe, ...current.filter(item => item.id !== recipe.id)]; try { localStorage.setItem(SAVED_KEY, JSON.stringify(next)) } catch { /* Storage can be unavailable in private browsing. */ } return next })
-  return <Context.Provider value={{ video, recipeContext, savedRecipes, setVideo, setRecipeContext, saveRecipe }}>{children}</Context.Provider>
+  const setActiveRun = useCallback((run: ActiveRun | null) => { setRunState(run); try { if (run) sessionStorage.setItem(RUN_KEY, JSON.stringify(run)); else sessionStorage.removeItem(RUN_KEY) } catch { /* Keep the current tab usable if session storage is unavailable. */ }; if (run) setRecipeContext(run.context) }, [])
+  const value = useMemo(() => ({ video, recipeContext, activeRun, guest, guestError, guestLoading, setVideo, setRecipeContext, setActiveRun, refreshGuest }), [video, recipeContext, activeRun, guest, guestError, guestLoading, setVideo, setActiveRun, refreshGuest])
+  return <Context.Provider value={value}>{children}</Context.Provider>
 }
 export function useVideoFlow() { const value = useContext(Context); if (!value) throw new Error('useVideoFlow must be used inside VideoProvider'); return value }
+export type { OutputLanguage }
