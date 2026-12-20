@@ -373,7 +373,7 @@ def test_end_to_end_pipeline_whisper_plus_ollama_plus_demo_recipe(tmp_path: Path
     def fake_probe(video_path: Path, ffprobe_path: str = "ffprobe") -> VideoMetadata:
         return VideoMetadata(duration_seconds=6.0, width=640, height=360, frame_rate=30.0, has_audio=True)
 
-    def fake_extract_audio(video_path: Path, audio_dir: Path, job_id: str, ffmpeg_path: str = "ffmpeg") -> Path:
+    def fake_extract_audio(video_path: Path, audio_dir: Path, job_id: str, ffmpeg_path: str = "ffmpeg", has_audio: bool | None = None) -> Path:
         audio_dir.mkdir(parents=True, exist_ok=True)
         out = audio_dir / f"{job_id}.wav"
         out.write_bytes(b"RIFFreal")

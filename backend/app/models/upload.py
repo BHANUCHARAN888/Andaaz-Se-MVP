@@ -30,6 +30,8 @@ class Upload(Base):
     height_px: Mapped[int | None] = mapped_column(Integer, nullable=True)
     frame_rate: Mapped[float | None] = mapped_column(Float, nullable=True)
     storage_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    storage_provider: Mapped[str] = mapped_column(String(16), nullable=False, default="local", server_default="local")
+    storage_bucket: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[UploadStatus] = mapped_column(
         SqlEnum(UploadStatus, native_enum=False),
         default=UploadStatus.RECEIVED,

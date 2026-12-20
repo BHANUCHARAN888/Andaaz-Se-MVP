@@ -15,7 +15,8 @@ export function HomePage() {
         <h1>Recipes that taste like <em>home.</em></h1>
         <p className="hero-lede">Turn your family cooking videos into easy recipes, with every familiar phrase and little cooking cue kept just the way it was.</p>
         <div className="hero-actions">
-          <Button to="/upload">Upload cooking video <ArrowRight size={18}/></Button>
+          <Button to="/demo/start">Upload cooking video <ArrowRight size={18}/></Button>
+          <Button variant="secondary" to="/upload">Real processing (experimental) <Play size={16}/></Button>
           <a href="#how-it-works" className="quiet-link">See how it works <ArrowDown size={15}/></a>
         </div>
         <div className="trust-note"><span className="avatar-stack"><b>N</b><b>A</b><b>♡</b></span><span>Made to keep family recipes close</span></div>
@@ -33,7 +34,7 @@ export function HomePage() {
     <section className="language-strip section-wrap">
       <div className="language-icon"><Languages size={22}/></div>
       <div><span className="eyebrow">Love speaks in every language</span><p>Telugu <i>·</i> Hindi <i>·</i> English <i>·</i> Mixed speech</p></div>
-      <Button variant="secondary" to="/upload">Make your first recipe <ArrowRight size={17}/></Button>
+      <Button variant="secondary" to="/demo/start">Make your first recipe <ArrowRight size={17}/></Button>
     </section>
   </>
 }

@@ -1,5 +1,6 @@
 """Typed visual observation and analysis API schemas."""
 from datetime import datetime
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.common import ORMModel
 
@@ -17,12 +18,19 @@ class FrameObservationRead(BaseModel):
     timestamp_seconds: float = Field(ge=0)
     observation: VisualObservation
 
+class FrameReferenceRead(BaseModel):
+    frame_index: int = Field(ge=0)
+    timestamp_seconds: float = Field(ge=0)
+
+
 class VisualAnalysisRead(ORMModel):
     id: str
     job_id: str
     status: str
     model_id: str
     observations: list[FrameObservationRead] | None
+    analysis_mode: Literal["provider", "frames_only"] = "provider"
+    frame_references: list[FrameReferenceRead] = Field(default_factory=list)
     error_details: str | None
     created_at: datetime
     updated_at: datetime

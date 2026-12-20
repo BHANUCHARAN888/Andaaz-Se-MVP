@@ -27,3 +27,4 @@
 .upload-progress{margin:12px 0;color:#52634a;font-size:13px;text-align:center}
 .uncertainty-note{color:#83533d;font-size:12px;background:#f7eee7;padding:9px 11px;border-radius:8px}
 @media(max-width:480px){.saved-actions{align-items:stretch}.refresh-button span{display:none}.saved-actions .saved-search{min-width:0}}
+.stage-unavailable{color:#9d412d!important}.stage-unavailable .stage-icon{background:#faede7;color:#9d412d}

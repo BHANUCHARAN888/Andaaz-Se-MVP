@@ -12,3 +12,6 @@ from app.models.recipe_generation import RecipeGeneration
 from app.models.pipeline_run import PipelineRun
 
 __all__ = ["Evidence", "Guest", "Job", "Recipe", "RecipeStep", "Upload", "Transcript", "VisualAnalysis", "RecipeGeneration", "PipelineRun"]
+
+from app.models.work_item import WorkItem
+__all__.append("WorkItem")

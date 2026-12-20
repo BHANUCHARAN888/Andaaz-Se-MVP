@@ -10,6 +10,7 @@ export const PROCESSING_STAGES = [
 export const JOB_POLL_INTERVAL_MS = 900
 export const PIPELINE_POLL_INTERVAL_MS = 900
 export const COMPLETION_DISPLAY_MS = 600
+export const PARTIAL_COMPLETION_DISPLAY_MS = 1800
 
 export interface ProcessingContext {
   dishName: string
@@ -48,6 +49,29 @@ export function stageIndex(
   return JOB_STAGE_INDEX[job?.status ?? 'queued'] ?? 0
 }
 
+export function visualStagePresentation(pipeline?: Pick<Pipeline,
+  'status' | 'stage' | 'failed_stage' | 'visual_analysis_status' | 'visual_analysis_mode' | 'visual_analysis_error'> | null) {
+  if (!pipeline) return { kind: 'pending' as const, label: 'Inspecting cooking frames', detail: null }
+  if (pipeline.visual_analysis_status === 'completed' && pipeline.visual_analysis_mode === 'frames_only') {
+    return { kind: 'frames_only' as const, label: 'Frames sampled (no semantic analysis)', detail: 'Frames do not identify ingredients or cooking actions.' }
+  }
+  if (pipeline.visual_analysis_status === 'completed') {
+    return { kind: 'completed' as const, label: 'Inspecting cooking frames', detail: null }
+  }
+  const unavailable = pipeline.visual_analysis_status === 'failed' || pipeline.failed_stage === 'visual_analysis' ||
+    (pipeline.status === 'completed' && pipeline.visual_analysis_status !== 'completed')
+  if (unavailable) {
+    return {
+      kind: 'unavailable' as const,
+      label: 'Visual analysis unavailable',
+      detail: pipeline.visual_analysis_error || (pipeline.status === 'completed'
+        ? 'Recipe uses transcript evidence only.'
+        : 'Recipe generation can continue from transcript evidence if sufficient.'),
+    }
+  }
+  return { kind: 'pending' as const, label: 'Inspecting cooking frames', detail: null }
+}
+
 export function pauseWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) {
     return Promise.reject(new DOMException('Cancelled', 'AbortError'))
@@ -84,6 +108,7 @@ export interface ProcessingFlowDeps {
     context: ProcessingContext,
     retry?: boolean,
   ) => Promise<Pipeline>
+  submitManualTranscript?: (jobId: string, guestId: string, text: string) => Promise<unknown>
   pause?: (ms: number, signal: AbortSignal) => Promise<void>
   jobPollIntervalMs?: number
   pipelinePollIntervalMs?: number
@@ -103,15 +128,16 @@ export async function runProcessingFlow(params: {
   jobId: string
   guestId: string
   context: ProcessingContext
+  transcriptionMode?: 'automatic' | 'manual'
+  manualTranscript?: string
   signal: AbortSignal
   deps: ProcessingFlowDeps
   callbacks: ProcessingFlowCallbacks
 }): Promise<void> {
-  const { jobId, guestId, context, signal, deps, callbacks } = params
+  const { jobId, guestId, context, signal, deps, callbacks, transcriptionMode, manualTranscript } = params
   const pause = deps.pause ?? pauseWithAbort
   const jobPollMs = deps.jobPollIntervalMs ?? JOB_POLL_INTERVAL_MS
   const pipelinePollMs = deps.pipelinePollIntervalMs ?? PIPELINE_POLL_INTERVAL_MS
-  const completionMs = deps.completionDisplayMs ?? COMPLETION_DISPLAY_MS
   const active = () => callbacks.isCurrent() && !signal.aborted
   let navigated = false
 
@@ -122,11 +148,14 @@ export async function runProcessingFlow(params: {
   if (!active()) return
   callbacks.onJob(currentJob)
 
+  let unchangedJobPolls = 0
   while (active() && currentJob.status !== 'completed' && currentJob.status !== 'failed') {
-    await pause(jobPollMs, signal)
+    await pause(jobPollMs * Math.min(3, 1 + unchangedJobPolls), signal)
     if (!active()) return
-    currentJob = await deps.getJob(jobId, identity.id)
+    const nextJob = await deps.getJob(jobId, identity.id)
     if (!active()) return
+    unchangedJobPolls = nextJob.status === currentJob.status ? unchangedJobPolls + 1 : 0
+    currentJob = nextJob
     callbacks.onJob(currentJob)
   }
   if (!active()) return
@@ -141,16 +170,27 @@ export async function runProcessingFlow(params: {
     currentPipeline = await deps.getPipeline(jobId, identity.id)
   } catch (error) {
     if (!isNotFoundStatus(error)) throw error
+    if (!active()) return
+    if (transcriptionMode === 'manual') {
+      if (!manualTranscript?.trim() || manualTranscript.length > 20000) throw new Error('Enter the manual transcript in the context step before continuing.')
+      if (!deps.submitManualTranscript) throw new Error('Manual transcript submission is unavailable.')
+      await deps.submitManualTranscript(jobId, identity.id, manualTranscript)
+      if (!active()) return
+    }
     currentPipeline = await deps.startPipeline(jobId, identity.id, context)
   }
   if (!active()) return
   callbacks.onPipeline(currentPipeline)
 
+  let unchangedPipelinePolls = 0
   while (active() && currentPipeline.status !== 'completed' && currentPipeline.status !== 'failed') {
-    await pause(pipelinePollMs, signal)
+    await pause(pipelinePollMs * Math.min(3, 1 + unchangedPipelinePolls), signal)
     if (!active()) return
-    currentPipeline = await deps.getPipeline(jobId, identity.id)
+    const nextPipeline = await deps.getPipeline(jobId, identity.id)
     if (!active()) return
+    unchangedPipelinePolls = nextPipeline.status === currentPipeline.status && nextPipeline.stage === currentPipeline.stage
+      ? unchangedPipelinePolls + 1 : 0
+    currentPipeline = nextPipeline
     callbacks.onPipeline(currentPipeline)
   }
   if (!active()) return
@@ -170,6 +210,7 @@ export async function runProcessingFlow(params: {
   }
 
   callbacks.onCompleted(currentPipeline)
+  const completionMs = deps.completionDisplayMs ?? (currentPipeline.partial_completion ? PARTIAL_COMPLETION_DISPLAY_MS : COMPLETION_DISPLAY_MS)
   await pause(completionMs, signal)
   if (!active() || navigated) return
   navigated = true

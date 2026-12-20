@@ -23,3 +23,12 @@ class Transcript(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     job: Mapped["Job"] = relationship(back_populates="transcript")
+
+    @property
+    def source(self) -> str:
+        segments = self.segments or []
+        if segments and all(isinstance(s, dict) and s.get("source") == "user_provided" for s in segments):
+            return "user_provided"
+        if any(isinstance(item, dict) and item.get("demo") is True for item in (self.detected_languages or [])):
+            return "demo"
+        return "automatic"

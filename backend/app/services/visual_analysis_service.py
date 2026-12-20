@@ -7,7 +7,22 @@ import numpy as np
 from pydantic import ValidationError
 from app.schemas.visual_analysis import VisualObservation
 
-VALID_VISUAL_ANALYSIS_PROVIDERS = {"ollama", "aws_bedrock", "demo"}
+from app.services.frame_only_service import FRAMES_ONLY_MODEL_ID
+
+VALID_VISUAL_ANALYSIS_PROVIDERS = {"ollama", "aws_bedrock", "demo", "frames_only"}
+
+
+def visual_model_id(settings, provider: str) -> str:
+    if provider == "frames_only":
+        return FRAMES_ONLY_MODEL_ID
+    if provider == "demo":
+        from app.services.demo_service import DEMO_VISUAL_MODEL_ID
+        return DEMO_VISUAL_MODEL_ID
+    if provider == "ollama":
+        return settings.ollama_vision_model
+    if provider == "aws_bedrock":
+        return settings.aws_bedrock_model_id
+    raise VisualAnalysisConfigurationError("Unknown visual analysis provider")
 
 
 class VisualAnalysisError(RuntimeError):
@@ -39,7 +54,7 @@ def resolve_visual_analysis_provider(settings) -> str:
 
 def validate_visual_analysis_settings(settings) -> str:
     provider = resolve_visual_analysis_provider(settings)
-    if provider == "demo":
+    if provider in {"demo", "frames_only"}:
         return provider
     if provider == "ollama":
         from app.services.ollama_vision_service import validate_ollama_settings

@@ -12,13 +12,26 @@ function classifyProvider(provider: string): 'aws' | 'local' | 'demo' | null {
   return 'local'
 }
 
-export function describeProcessingProviders(capabilities?: ProviderCapabilities | null): string {
+function describeBaseProviders(capabilities?: ProviderCapabilities | null): string {
   const providers = capabilities?.ai_providers
   if (!providers) {
     if (capabilities?.local_demo_mode === true) {
       return 'Backend status · Demo mode · Simulated providers are active'
     }
     return FALLBACK_STATUS
+  }
+
+  if (providers.transcription.trim().toLowerCase() === 'groq_whisper') {
+    const otherKinds = new Set([
+      classifyProvider(providers.visual_analysis),
+      classifyProvider(providers.recipe_generation),
+    ])
+    const stages = [
+      otherKinds.has('local') ? 'local providers' : '',
+      otherKinds.has('aws') ? 'AWS providers' : '',
+      otherKinds.has('demo') ? 'simulated demo stages' : '',
+    ].filter(Boolean)
+    return ['Backend status', 'Groq hosted transcription', ...stages].join(' · ')
   }
 
   let hasAws = false
@@ -58,4 +71,12 @@ export function describeProcessingProviders(capabilities?: ProviderCapabilities 
     return 'Backend status · Demo mode · Simulated AI providers are running'
   }
   return FALLBACK_STATUS
+}
+
+
+export function describeProcessingProviders(capabilities?: ProviderCapabilities | null): string {
+  const label = describeBaseProviders(capabilities)
+  return capabilities?.ai_providers?.visual_analysis === 'frames_only'
+    ? label + ' · Frames only, no visual interpretation'
+    : label
 }

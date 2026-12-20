@@ -9,9 +9,11 @@ from app.models.transcript import Transcript
 from app.models.visual_analysis import VisualAnalysis
 from app.models.recipe_generation import RecipeGeneration
 from app.models.recipe import Recipe
-from app.services.demo_service import DEMO_RECIPE_MODEL_ID, DEMO_VISUAL_MODEL_ID
+from app.services.demo_service import DEMO_RECIPE_MODEL_ID
+from app.services.grounded_local_recipe import GROUNDED_LOCAL_MODEL_ID
+from app.services.frame_only_service import is_frames_only
 from app.services.errors import public_error
-from app.services.visual_analysis_service import resolve_visual_analysis_provider
+from app.services.visual_analysis_service import resolve_visual_analysis_provider, visual_model_id
 from app.workers.transcription import run_transcription
 from app.workers.visual_analysis import run_visual_analysis
 from app.workers.recipe_generation import run_recipe_generation
@@ -54,26 +56,40 @@ def _prepare_record(factory: sessionmaker[Session], run_id: str, stage: str, set
             elif record.status != "completed" and record.status != "queued":
                 raise RuntimeError("Transcription is already active outside this pipeline")
         elif stage == "visual_analysis":
-            visual_provider = resolve_visual_analysis_provider(settings)
-            visual_model_id = (
-                DEMO_VISUAL_MODEL_ID
-                if visual_provider == "demo"
-                else settings.ollama_vision_model
-                if visual_provider == "ollama"
-                else settings.aws_bedrock_model_id
-            )
+            try:
+                visual_provider = resolve_visual_analysis_provider(settings)
+                selected_model_id = visual_model_id(settings, visual_provider)
+            except Exception:
+                # Let the visual worker persist the provider-configuration
+                # failure as an explicit failed stage instead of aborting before
+                # a VisualAnalysis record exists.
+                selected_model_id = "visual-provider-unavailable"
             record = db.query(VisualAnalysis).filter_by(job_id=job.id).one_or_none()
             if record is None:
-                record = VisualAnalysis(job_id=job.id, status="queued", model_id=visual_model_id)
+                record = VisualAnalysis(job_id=job.id, status="queued", model_id=selected_model_id)
                 db.add(record)
             elif record.status == "failed":
                 record.status = "queued"; record.observations = None; record.error_details = None
-                record.started_at = None; record.completed_at = None; record.model_id = visual_model_id
+                record.started_at = None; record.completed_at = None; record.model_id = selected_model_id
             elif record.status != "completed" and record.status != "queued":
                 raise RuntimeError("Visual analysis is already active outside this pipeline")
         else:
-            recipe_is_demo = settings.resolved_recipe_generation_provider() == "demo"
-            recipe_model_id = DEMO_RECIPE_MODEL_ID if recipe_is_demo else settings.aws_recipe_model_id
+            recipe_provider = settings.resolved_recipe_generation_provider()
+            analysis = job.visual_analysis
+            transcript = job.transcript
+            transcript_ready = transcript is not None and transcript.status == "completed"
+            visual_unavailable = analysis is None or analysis.status != "completed" or is_frames_only(analysis)
+            # Without semantic visual evidence, the only safe generator is the
+            # deterministic transcript-grounded provider. It rejects simulated
+            # speech and cannot cite sampled frames as semantic evidence.
+            if visual_unavailable and transcript_ready:
+                recipe_model_id = GROUNDED_LOCAL_MODEL_ID
+            else:
+                recipe_model_id = (
+                    DEMO_RECIPE_MODEL_ID if recipe_provider == "demo" else
+                    GROUNDED_LOCAL_MODEL_ID if recipe_provider == "grounded_local" else
+                    settings.aws_recipe_model_id
+                )
             record = db.query(RecipeGeneration).filter_by(job_id=job.id).one_or_none()
             if record is None:
                 if db.query(Recipe).filter_by(job_id=job.id).first():
@@ -110,6 +126,13 @@ def _stage_status(factory: sessionmaker[Session], stage: str, job_id: str) -> st
             return "failed"
         return item.status if item else None
 
+def _stage_error(factory: sessionmaker[Session], stage: str, job_id: str) -> str | None:
+    model = {"transcription": Transcript, "visual_analysis": VisualAnalysis,
+             "recipe_generation": RecipeGeneration}[stage]
+    with factory() as db:
+        item = db.query(model).filter_by(job_id=job_id).one_or_none()
+        return item.error_details if item is not None else None
+
 def run_pipeline(run_id: str, factory: sessionmaker[Session], settings: Settings) -> None:
     current_stage = "preparing"
     try:
@@ -141,7 +164,20 @@ def run_pipeline(run_id: str, factory: sessionmaker[Session], settings: Settings
                 run_recipe_generation(record_id, factory, settings)
             outcome = _stage_status(factory, current_stage, job.id)
             if outcome != "completed":
-                raise RuntimeError(f"{current_stage} did not complete")
+                if current_stage == "visual_analysis":
+                    transcript_status = _stage_status(factory, "transcription", job.id)
+                    if transcript_status == "completed":
+                        # Keep VisualAnalysis.failed and its diagnostic intact.
+                        # Recipe generation below uses transcript-only evidence.
+                        continue
+                    detail = _stage_error(factory, current_stage, job.id)
+                    raise RuntimeError(
+                        "Visual analysis was unavailable and no completed transcript is available; "
+                        "provide a transcript before retrying."
+                        + (f" Visual analysis error: {detail}" if detail else "")
+                    )
+                detail = _stage_error(factory, current_stage, job.id)
+                raise RuntimeError(f"{current_stage} did not complete" + (f": {detail}" if detail else ""))
 
         with factory() as db:
             run = db.get(PipelineRun, run_id)
@@ -149,12 +185,13 @@ def run_pipeline(run_id: str, factory: sessionmaker[Session], settings: Settings
                 run.status = "completed"; run.stage = "completed"; run.failed_stage = None
                 run.error_details = None; run.completed_at = _now(); run.updated_at = _now()
                 db.commit()
-    except Exception:
+    except Exception as exc:
+        error_message = str(exc) or "Processing failed"
         logger.exception("Pipeline %s failed at %s", run_id, current_stage)
         with factory() as db:
             run = db.get(PipelineRun, run_id)
             if run:
                 run.status = "failed"; run.stage = "failed"; run.failed_stage = current_stage
-                run.error_details = f"Pipeline failed during {current_stage}. Inspect that stage's status and retry the pipeline."
+                run.error_details = public_error(error_message, 2000)
                 run.completed_at = _now(); run.updated_at = _now()
                 db.commit()

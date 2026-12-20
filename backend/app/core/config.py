@@ -49,7 +49,13 @@ class Settings:
     whisper_download_root: str | None = None
     api_prefix: str = "/api"
     database_url: str = "sqlite:///./andaaz_se.db"
+    durable_worker_count: int = 2
+    db_pool_size: int = 5
+    db_max_overflow: int = 2
+    db_pool_timeout_seconds: float = 30.0
     max_upload_bytes: int = 524288000
+    storage_provider: str = "local"
+    derived_storage_provider: str = "local"
     upload_dir: Path = Path("storage/uploads")
     audio_dir: Path = Path("storage/audio")
     frames_dir: Path = Path("storage/frames")
@@ -107,7 +113,13 @@ class Settings:
             whisper_download_root=values.get("WHISPER_DOWNLOAD_ROOT") or None,
             api_prefix=values.get("API_PREFIX", defaults.api_prefix).rstrip("/"),
             database_url=values.get("DATABASE_URL", defaults.database_url),
+            durable_worker_count=int(values.get("DURABLE_WORKER_COUNT", defaults.durable_worker_count)),
+            db_pool_size=int(values.get("DB_POOL_SIZE", defaults.db_pool_size)),
+            db_max_overflow=int(values.get("DB_MAX_OVERFLOW", defaults.db_max_overflow)),
+            db_pool_timeout_seconds=float(values.get("DB_POOL_TIMEOUT_SECONDS", defaults.db_pool_timeout_seconds)),
             max_upload_bytes=int(values.get("MAX_UPLOAD_BYTES", defaults.max_upload_bytes)),
+            storage_provider=values.get("STORAGE_PROVIDER", defaults.storage_provider).strip().lower() or "local",
+            derived_storage_provider=values.get("DERIVED_STORAGE_PROVIDER", defaults.derived_storage_provider).strip().lower() or "local",
             upload_dir=Path(values.get("UPLOAD_DIR", defaults.upload_dir)),
             audio_dir=Path(values.get("AUDIO_DIR", defaults.audio_dir)),
             frames_dir=Path(values.get("FRAMES_DIR", defaults.frames_dir)),

@@ -48,3 +48,11 @@ def request_app(
                 return await client.request(method, path, headers=headers)
 
     return asyncio.run(send_request())
+
+
+@pytest.fixture(autouse=True)
+def drive_durable_work_in_tests(monkeypatch):
+    # Drive the real database claim path synchronously for deterministic API tests.
+    from app.services.durable_work import DurableDispatcher
+    monkeypatch.setattr(DurableDispatcher, "start", lambda self: None)
+    monkeypatch.setattr(DurableDispatcher, "submit", lambda self, function, *args: function(*args))

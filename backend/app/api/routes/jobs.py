@@ -12,7 +12,7 @@ from app.models.upload import Upload
 from app.models.guest import Guest
 from app.schemas.job import JobCreate, JobRead
 from app.services.errors import public_error
-from app.workers.preprocessing import run_preprocessing
+from app.services.durable_work import enqueue_work, notify_work
 import logging
 
 router = APIRouter()
@@ -21,6 +21,9 @@ def _job_response(job: Job) -> dict:
     result = dict(job.result) if job.result is not None else None
     if result is not None:
         result.pop("audio_path", None)
+        result.pop("audio_artifact", None)
+        result.pop("derived_storage", None)
+        result.pop("frame_only_indices", None)
         result["frames"] = [{"timestamp_seconds": frame.get("timestamp_seconds")} for frame in result.get("frames", [])]
     return {"id": job.id, "upload_id": job.upload_id, "guest_id": job.guest_id,
         "status": job.status, "error_message": public_error(job.error_message) if job.error_message else None,
@@ -47,22 +50,17 @@ def create_job(payload: JobCreate, request: Request, db: Session = Depends(get_s
     if upload is None:
         raise HTTPException(404, "Upload was not found")
     _check_guest(upload, payload.guest_id, db)
+    db.execute(update(Upload).where(Upload.id == upload.id).values(updated_at=Upload.updated_at))
     job = db.query(Job).filter(Job.upload_id == upload.id).order_by(desc(Job.created_at)).first()
     if job is not None:
         return _job_response(job)
     job = Job(upload_id=upload.id, status=JobStatus.QUEUED.value)
     db.add(job)
+    db.flush()
+    enqueue_work(db, job.id, "preprocessing")
     db.commit()
     db.refresh(job)
-    try:
-        request.app.state.executor.submit(run_preprocessing, job.id, request.app.state.session_factory, request.app.state.settings)
-    except Exception as exc:
-        logger.exception("Could not queue preprocessing for job %s", job.id)
-        job.status = JobStatus.FAILED.value
-        job.error_message = "Could not queue video preprocessing. Retry the job."
-        job.completed_at = datetime.now(timezone.utc)
-        db.commit()
-        raise HTTPException(503, "Could not queue video preprocessing") from exc
+    notify_work(request, job.id, "preprocessing")
     return _job_response(job)
 
 @router.post("/jobs/{job_id}/retry", response_model=JobRead, status_code=status.HTTP_202_ACCEPTED, tags=["jobs"])
@@ -79,19 +77,13 @@ def retry_job(job_id: str, payload: JobRetry, request: Request, db: Session = De
     if db.query(PipelineRun).filter(PipelineRun.job_id == job.id, PipelineRun.status.in_(("queued", "processing"))).first():
         raise HTTPException(409, "The processing pipeline is already active")
     changed = db.execute(update(Job).where(Job.id == job.id, Job.status == JobStatus.FAILED.value).values(status=JobStatus.QUEUED.value, error_message=None, started_at=None, completed_at=None, updated_at=datetime.now(timezone.utc))).rowcount
-    db.commit()
     if changed != 1:
+        db.rollback()
         raise HTTPException(409, "Preprocessing retry is already in progress")
+    enqueue_work(db, job.id, "preprocessing", retry=True)
+    db.commit()
     db.refresh(job)
-    try:
-        request.app.state.executor.submit(run_preprocessing, job.id, request.app.state.session_factory, request.app.state.settings)
-    except Exception as exc:
-        logger.exception("Could not queue preprocessing retry for job %s", job.id)
-        job.status = JobStatus.FAILED.value
-        job.error_message = "Could not queue video preprocessing. Retry the job."
-        job.completed_at = datetime.now(timezone.utc)
-        db.commit()
-        raise HTTPException(503, "Could not queue video preprocessing") from exc
+    notify_work(request, job.id, "preprocessing")
     return _job_response(job)
 
 @router.get("/jobs/{job_id}", response_model=JobRead, tags=["jobs"])

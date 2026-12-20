@@ -14,8 +14,12 @@ from app.models.recipe_generation import RecipeGeneration
 from app.models.pipeline_run import PipelineRun
 from app.schemas.recipe_generation import RecipeGenerationRead, RecipeGenerationRequest
 from app.services.demo_service import DEMO_RECIPE_MODEL_ID
+from app.services.grounded_local_recipe import GROUNDED_LOCAL_MODEL_ID
+from app.services.frame_only_service import is_frames_only
+from app.services.derived_media import resolve_job_frames
+from app.services.derived_artifact_storage import ArtifactStorageError
 from app.services.visual_analysis_service import BedrockConfigurationError, validate_bedrock_settings
-from app.workers.recipe_generation import run_recipe_generation
+from app.services.durable_work import enqueue_work, notify_work
 
 router = APIRouter()
 
@@ -56,16 +60,27 @@ def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenera
             raise HTTPException(409, "A completed transcript is required before recipe generation")
     elif transcript.status != "completed":
         raise HTTPException(409, "Transcription must complete before recipe generation")
-    if analysis is None or analysis.status != "completed" or not analysis.observations:
-        raise HTTPException(409, "A completed visual analysis with observations is required")
+    if analysis is None or analysis.status != "completed":
+        raise HTTPException(409, "A completed visual analysis is required")
     settings: Settings = request.app.state.settings
-    recipe_is_demo = settings.resolved_recipe_generation_provider() == "demo"
-    if not recipe_is_demo:
+    if is_frames_only(analysis):
+        if analysis.observations:
+            raise HTTPException(409, "Frame-only analysis must not contain semantic observations")
+        try:
+            with resolve_job_frames(job.result or {}, settings, recorded=True):
+                pass
+        except (ValueError, ArtifactStorageError) as exc:
+            raise HTTPException(409, str(exc)) from exc
+    elif not analysis.observations:
+        raise HTTPException(409, "A completed visual analysis with observations is required")
+    recipe_provider = settings.resolved_recipe_generation_provider()
+    if recipe_provider == "aws_strands":
         try:
             validate_bedrock_settings(settings)
         except BedrockConfigurationError as exc:
             raise HTTPException(503, str(exc)) from exc
-    model_id = DEMO_RECIPE_MODEL_ID if recipe_is_demo else settings.aws_recipe_model_id
+    model_id = (DEMO_RECIPE_MODEL_ID if recipe_provider == "demo" else
+                GROUNDED_LOCAL_MODEL_ID if recipe_provider == "grounded_local" else settings.aws_recipe_model_id)
     context = {
         "dish_name": payload.dish_name,
         "cook_name": payload.cook_name,
@@ -77,8 +92,8 @@ def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenera
             if generation.status != "failed":
                 raise HTTPException(409, "Only failed recipe generation can be explicitly retried")
             changed = db.execute(update(RecipeGeneration).where(RecipeGeneration.id == generation.id, RecipeGeneration.status == "failed").values(status="queued", model_id=model_id, context=context, error_details=None, started_at=None, completed_at=None, updated_at=datetime.now(timezone.utc))).rowcount
-            db.commit()
             if changed != 1:
+                db.rollback()
                 db.refresh(generation)
                 raise HTTPException(409, "Recipe generation retry is already in progress")
             db.refresh(generation)
@@ -88,20 +103,16 @@ def start_recipe_generation(job_id: str, request: Request, payload: RecipeGenera
         generation = RecipeGeneration(id=str(uuid4()), job_id=job_id, status="queued", model_id=model_id, context=context)
         db.add(generation)
         try:
-            db.commit()
+            db.flush()
         except IntegrityError:
             db.rollback()
             generation = db.query(RecipeGeneration).filter(RecipeGeneration.job_id == job_id).one()
             return _response(generation, db.query(Recipe).filter(Recipe.job_id == job_id).one_or_none())
         db.refresh(generation)
-    try:
-        request.app.state.executor.submit(run_recipe_generation, generation.id, request.app.state.session_factory, settings)
-    except Exception as exc:
-        generation.status = "failed"
-        generation.error_details = f"Could not queue recipe generation worker: {exc}"
-        generation.completed_at = datetime.now(timezone.utc)
-        db.commit()
-        raise HTTPException(503, "Could not queue recipe generation worker") from exc
+    enqueue_work(db, job_id, "recipe_generation", retry=payload.retry)
+    db.commit()
+    db.refresh(generation)
+    notify_work(request, job_id, "recipe_generation")
     return _response(generation)
 
 @router.get("/jobs/{job_id}/recipe-generation", response_model=RecipeGenerationRead, tags=["recipe generation"])

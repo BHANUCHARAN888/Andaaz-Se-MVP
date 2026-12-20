@@ -20,3 +20,18 @@ class VisualAnalysis(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     job: Mapped["Job"] = relationship(back_populates="visual_analysis")
+
+    @property
+    def analysis_mode(self) -> str:
+        from app.services.frame_only_service import is_frames_only
+        return "frames_only" if is_frames_only(self) else "provider"
+
+    @property
+    def frame_references(self) -> list[dict]:
+        from app.services.frame_only_service import is_frames_only, sampled_frame_references
+        if not is_frames_only(self) or self.job is None:
+            return []
+        result = self.job.result or {}
+        indices = set(result.get("frame_only_indices") or [])
+        return [frame for frame in sampled_frame_references(result.get("frames") or [])
+                if frame["frame_index"] in indices]

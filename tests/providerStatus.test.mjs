@@ -74,3 +74,28 @@ test('uses a neutral non-claiming status before backend capabilities are loaded'
   const label = describeProcessingProviders(undefined)
   assert.doesNotMatch(label, /AWS|local|demo/i)
 })
+
+test('labels Groq transcription as hosted', () => {
+  const label = describeProcessingProviders({
+    local_demo_mode: true,
+    ai_providers: {
+      transcription: 'groq_whisper',
+      visual_analysis: 'frames_only',
+      recipe_generation: 'grounded_local',
+    },
+  })
+  assert.match(label, /Groq hosted transcription/i)
+  assert.match(label, /local providers/i)
+})
+
+test('frames-only status explains the visual limitation', () => {
+  const label = describeProcessingProviders({
+    local_demo_mode: false,
+    ai_providers: {
+      transcription: 'faster_whisper',
+      visual_analysis: 'frames_only',
+      recipe_generation: 'grounded_local',
+    },
+  })
+  assert.match(label, /frames only, no visual interpretation/i)
+})

@@ -19,6 +19,10 @@ class PipelineRead(ORMModel):
     stage: str
     failed_stage: str | None
     error_details: str | None
+    visual_analysis_status: str | None = None
+    visual_analysis_error: str | None = None
+    visual_analysis_mode: str | None = None
+    partial_completion: bool = False
     recipe_id: str | None = None
     created_at: datetime
     updated_at: datetime

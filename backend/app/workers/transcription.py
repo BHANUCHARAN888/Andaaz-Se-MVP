@@ -2,7 +2,8 @@
 from datetime import datetime, timezone
 import json
 import logging
-from pathlib import Path
+from contextlib import ExitStack
+from app.services.derived_media import resolve_audio
 import time
 from uuid import uuid4
 from sqlalchemy.orm import Session, sessionmaker
@@ -18,6 +19,7 @@ from app.services.transcribe_service import (
     validate_transcription_settings,
 )
 from app.services.whisper_service import transcribe_audio_with_whisper
+from app.services.groq_whisper_service import transcribe_audio_with_groq
 from app.services.errors import public_error
 
 logger = logging.getLogger(__name__)
@@ -49,24 +51,18 @@ def _complete_local_transcript(db: Session, transcript: Transcript, result: dict
 
 
 def run_transcription(transcript_id: str, session_factory: sessionmaker[Session], settings: Settings) -> None:
-    with session_factory() as db:
+    with session_factory() as db, ExitStack() as resources:
         transcript = db.get(Transcript, transcript_id)
         if transcript is None or transcript.status not in {"queued", "failed"}:
             return
         job = transcript.job
-        audio_path_value = (job.result or {}).get("audio_path")
-        if not audio_path_value:
-            _fail(db, transcript_id, "Preprocessed job has no extracted audio")
-            return
-        audio_path = Path(audio_path_value)
-        audio_root = Path(settings.audio_dir).resolve()
-        if not audio_path.is_file() or not audio_path.resolve().is_relative_to(audio_root):
-            _fail(db, transcript_id, "Extracted audio file is missing or outside configured audio storage")
-            return
+        # Release the read transaction before resolving media or calling a provider.
+        db.commit()
         try:
+            audio_path = resources.enter_context(resolve_audio(job.result or {}, settings))
             language_params = validate_transcription_settings(settings, transcript.requested_language_code)
             provider = resolve_transcription_provider(settings)
-            if provider in {"faster_whisper", "demo"}:
+            if provider in {"faster_whisper", "groq_whisper", "demo"}:
                 transcript.status = "in_progress"
                 transcript.aws_job_id = None
                 transcript.error_details = None
@@ -78,6 +74,10 @@ def run_transcription(transcript_id: str, session_factory: sessionmaker[Session]
                         audio_path,
                         settings,
                         requested_language_code=transcript.requested_language_code,
+                    )
+                elif provider == "groq_whisper":
+                    result = transcribe_audio_with_groq(
+                        audio_path, requested_language_code=transcript.requested_language_code,
                     )
                 else:
                     result = build_demo_transcription(

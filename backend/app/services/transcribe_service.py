@@ -5,7 +5,7 @@ from app.services.whisper_service import WhisperConfigurationError, validate_whi
 
 SUPPORTED_BATCH_LANGUAGES = {"en-IN", "en-US", "hi-IN", "te-IN"}
 LANGUAGE_MODES = {"explicit", "identify", "identify_multiple"}
-TRANSCRIPTION_PROVIDERS = {"faster_whisper", "aws_transcribe", "demo"}
+TRANSCRIPTION_PROVIDERS = {"faster_whisper", "groq_whisper", "aws_transcribe", "demo"}
 
 class TranscriptionConfigurationError(ValueError):
     pass
@@ -51,6 +51,12 @@ def build_language_parameters(mode: str, options: tuple[str, ...], configured_co
 
 def validate_transcription_settings(settings, override_code: str | None = None) -> dict[str, Any]:
     provider = resolve_transcription_provider(settings)
+    if provider == "groq_whisper":
+        from app.services.groq_whisper_service import GroqTranscriptionError, validate_groq_settings
+        try:
+            return validate_groq_settings(override_code)
+        except GroqTranscriptionError as exc:
+            raise TranscriptionConfigurationError(str(exc)) from None
     if provider == "faster_whisper":
         try:
             return validate_whisper_settings(settings, override_code)

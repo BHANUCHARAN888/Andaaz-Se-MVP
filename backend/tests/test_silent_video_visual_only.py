@@ -76,7 +76,7 @@ def test_silent_video_without_audio_stream_completes_visual_only_pipeline(tmp_pa
     def fake_probe(video_path: Path, ffprobe_path: str = "ffprobe") -> VideoMetadata:
         return VideoMetadata(duration_seconds=5.0, width=640, height=360, frame_rate=30.0, has_audio=False)
 
-    def fake_extract_audio(video_path: Path, audio_dir: Path, job_id: str, ffmpeg_path: str = "ffmpeg") -> None:
+    def fake_extract_audio(video_path: Path, audio_dir: Path, job_id: str, ffmpeg_path: str = "ffmpeg", has_audio: bool | None = None) -> None:
         return None
 
     def fake_sample_frames(
@@ -158,7 +158,7 @@ def test_video_with_silent_audio_track_completes_visual_only_pipeline(tmp_path: 
     def fake_probe(video_path: Path, ffprobe_path: str = "ffprobe") -> VideoMetadata:
         return VideoMetadata(duration_seconds=4.0, width=640, height=360, frame_rate=30.0, has_audio=True)
 
-    def fake_extract_audio(video_path: Path, audio_dir: Path, job_id: str, ffmpeg_path: str = "ffmpeg") -> Path:
+    def fake_extract_audio(video_path: Path, audio_dir: Path, job_id: str, ffmpeg_path: str = "ffmpeg", has_audio: bool | None = None) -> Path:
         audio_dir.mkdir(parents=True, exist_ok=True)
         out = audio_dir / f"{job_id}.wav"
         out.write_bytes(b"RIFFsilent")

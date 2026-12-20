@@ -97,8 +97,18 @@ def test_job_completes_local_preprocessing_only(app,monkeypatch):
     from app.workers import preprocessing
     from app.services.video_service import VideoMetadata
     monkeypatch.setattr(preprocessing,"probe_video",lambda *a: VideoMetadata(10.0,640,480,30.0,True))
-    monkeypatch.setattr(preprocessing,"extract_audio",lambda *a: Path("audio.wav"))
-    monkeypatch.setattr(preprocessing,"sample_frames",lambda *a: [frame_service.SampledFrame(0.0,"frame.jpg")])
+    def fake_audio(video, directory, job_id, *args):
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{job_id}.wav"
+        path.write_bytes(b"audio fixture")
+        return path
+    def fake_frames(video, directory, *args):
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "frame.jpg"
+        path.write_bytes(b"frame fixture")
+        return [frame_service.SampledFrame(0.0, str(path))]
+    monkeypatch.setattr(preprocessing, "extract_audio", fake_audio)
+    monkeypatch.setattr(preprocessing, "sample_frames", fake_frames)
     uploaded=call(app,"POST","/api/uploads",files={"file":("x.mp4",mp4_bytes(),"video/mp4")}).json()
     job=call(app,"POST","/api/jobs",json={"upload_id":uploaded["id"]}).json()
     result=call(app,"GET",f"/api/jobs/{job['id']}").json()
@@ -106,3 +116,41 @@ def test_job_completes_local_preprocessing_only(app,monkeypatch):
     assert result["result"]["preprocessing_only"] is True
     assert "No transcription" in result["result"]["notice"]
     assert result["result"]["frames"][0]["timestamp_seconds"]==0.0
+
+
+def test_audio_uses_probe_metadata_without_second_probe(tmp_path, monkeypatch):
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"fixture")
+    commands = []
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(audio_service.subprocess, "run", run)
+    assert audio_service.extract_audio(video, tmp_path / "audio", "job", "ffmpeg", True) == tmp_path / "audio" / "job.wav"
+    assert len(commands) == 1 and "pcm_s16le" in commands[0]
+    assert audio_service.extract_audio(video, tmp_path / "silent", "job", "ffmpeg", False) is None
+    assert len(commands) == 1
+    assert not (tmp_path / "silent").exists()
+
+
+def test_upload_reuses_multipart_stream(app, monkeypatch):
+    from app.api.routes import uploads
+    inspected = []
+    original_inspect = uploads._inspect_upload
+    original_storage = uploads.create_video_storage
+    def inspect(source):
+        inspected.append(source)
+        return original_inspect(source)
+    def storage(settings):
+        delegate = original_storage(settings)
+        class RecordingStorage:
+            def save(self, source, *args, **kwargs):
+                assert source is inspected[0]
+                assert source.tell() == 0
+                return delegate.save(source, *args, **kwargs)
+        return RecordingStorage()
+    monkeypatch.setattr(uploads, "_inspect_upload", inspect)
+    monkeypatch.setattr(uploads, "create_video_storage", storage)
+    response = call(app, "POST", "/api/uploads", files={"file": ("x.mp4", mp4_bytes(), "video/mp4")})
+    assert response.status_code == 201
+    assert response.json()["size_bytes"] == len(mp4_bytes())

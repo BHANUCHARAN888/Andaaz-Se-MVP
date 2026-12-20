@@ -27,6 +27,8 @@ MIXED_DEMO_STEP_UNCERTAINTY = (
 
 def is_demo_transcript_segment(segment: dict[str, Any]) -> bool:
     """Return True when a transcript segment is marked as a local demo placeholder."""
+    if segment.get("source") == "user_provided":
+        return False
     text = str(segment.get("text") or "").strip()
     return text.startswith("[Demo simulated speech]")
 

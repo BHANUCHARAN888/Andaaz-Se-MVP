@@ -16,8 +16,13 @@ def source_registry(
     for index, item in enumerate(segments):
         text = item.get("text")
         if text:
-            is_simulated = bool(speech_is_demo) if speech_is_demo is not None else is_demo_transcript_segment(item)
-            sources[f"speech:{index}"] = {"type": "spoken", "content": str(text), "timestamp": item.get("start_seconds"), "confidence": item.get("confidence"), "simulated": is_simulated}
+            is_manual = item.get("source") == "user_provided"
+            is_simulated = False if is_manual else (bool(speech_is_demo) if speech_is_demo is not None else is_demo_transcript_segment(item))
+            source = {"type": "spoken", "content": str(text), "timestamp": item.get("start_seconds"),
+                      "confidence": None if is_manual else item.get("confidence"), "simulated": is_simulated}
+            if is_manual:
+                source["transcript_source"] = "user_provided"
+            sources[f"speech:{index}"] = source
     for index, item in enumerate(observations):
         observation = item.get("observation") or {}
         content = "; ".join(str(x) for x in [observation.get("action"), observation.get("visual_state"), *(observation.get("visible_ingredients") or []), *(observation.get("visual_evidence") or [])] if x)
@@ -65,8 +70,8 @@ def validate_and_materialize(draft: RecipeDraft, sources: dict[str, dict]) -> di
             "timestamp_seconds": min(timed) if timed else None,
             "spoken_phrase": " ".join(fact["content"] for fact in spoken) or None,
             "visual_cue": " ".join(fact["content"] for fact in visual) or None,
-            "confidence": item.confidence,
+            "confidence": None if any(fact.get("transcript_source") == "user_provided" for fact in spoken) else item.confidence,
             "uncertainty": uncertainty,
-            "evidence": [{"evidence_type": fact["type"], "content": fact["content"], "timestamp_seconds": float(fact["timestamp"]) if fact.get("timestamp") is not None else None, "source_reference": ref, "confidence": fact.get("confidence")} for ref, fact in zip(item.evidence_refs, facts)],
+            "evidence": [{"evidence_type": fact["type"], "content": fact["content"], "timestamp_seconds": float(fact["timestamp"]) if fact.get("timestamp") is not None else None, "source_reference": f"manual:{ref}" if fact.get("transcript_source") == "user_provided" and fact["type"] == "spoken" else ref, "confidence": fact.get("confidence")} for ref, fact in zip(item.evidence_refs, facts)],
         })
     return {"title": draft.title, "description": draft.description, "ingredients": ingredients, "steps": steps}

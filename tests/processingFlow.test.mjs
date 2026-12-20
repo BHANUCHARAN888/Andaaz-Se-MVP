@@ -4,11 +4,13 @@ import {
   COMPLETION_DISPLAY_MS,
   JOB_POLL_INTERVAL_MS,
   PIPELINE_POLL_INTERVAL_MS,
+  PARTIAL_COMPLETION_DISPLAY_MS,
   PROCESSING_STAGES,
   executeProcessingRetry,
   pauseWithAbort,
   runProcessingFlow,
   stageIndex,
+  visualStagePresentation,
 } from '../src/services/processingFlow.ts'
 
 test('exposes four backend-aligned processing stages and reachable stage indices', () => {
@@ -59,6 +61,22 @@ test('uses faster sub-second pipeline polling and ~600ms completion display dela
   assert.ok(JOB_POLL_INTERVAL_MS >= 800 && JOB_POLL_INTERVAL_MS <= 1000)
   assert.ok(PIPELINE_POLL_INTERVAL_MS >= 800 && PIPELINE_POLL_INTERVAL_MS <= 1000)
   assert.equal(COMPLETION_DISPLAY_MS, 600)
+})
+
+test('reports unavailable visual analysis beside transcript-only recipe completion', () => {
+  assert.deepEqual(visualStagePresentation({
+    status: 'completed', stage: 'completed', visual_analysis_status: 'failed',
+  }), {
+    kind: 'unavailable', label: 'Visual analysis unavailable',
+    detail: 'Recipe uses transcript evidence only.',
+  })
+  assert.deepEqual(visualStagePresentation({
+    status: 'completed', stage: 'completed', visual_analysis_status: 'completed', visual_analysis_mode: 'frames_only',
+  }), {
+    kind: 'frames_only', label: 'Frames sampled (no semantic analysis)',
+    detail: 'Frames do not identify ingredients or cooking actions.',
+  })
+  assert.equal(PARTIAL_COMPLETION_DISPLAY_MS, 1800)
 })
 
 test('renders completed state and waits before navigating once to the recipe', async () => {
@@ -299,4 +317,40 @@ test('handles failed pipeline and retries failed preprocessing or pipeline stage
   })
 
   assert.deepEqual(retried, ['job:queued', 'pipeline:queued:Pasta:true'])
+})
+
+
+test('unchanged status polls back off and stage changes restore responsiveness', async () => {
+  const jobStates = ['queued', 'queued', 'queued', 'extracting_audio', 'completed']
+  const pipelineStates = [
+    ['processing', 'transcription'], ['processing', 'transcription'],
+    ['processing', 'transcription'], ['processing', 'visual_analysis'],
+    ['completed', 'completed'],
+  ]
+  const delays = []
+  let jobIndex = 0, pipeIndex = 0
+  await runProcessingFlow({
+    jobId: 'job', guestId: 'guest',
+    context: { dishName: '', cookName: '', language: 'English' },
+    signal: new AbortController().signal,
+    deps: {
+      refreshGuest: async () => ({ id: 'guest' }),
+      getJob: async () => ({ id: 'job', upload_id: 'upload', status: jobStates[jobIndex++] }),
+      getPipeline: async () => {
+        const [status, stage] = pipelineStates[pipeIndex++]
+        return { id: 'pipe', job_id: 'job', status, stage, recipe_id: status === 'completed' ? 'recipe' : null }
+      },
+      startPipeline: async () => { throw new Error('Unexpected start') },
+      pause: async ms => { delays.push(ms) },
+    },
+    callbacks: {
+      isCurrent: () => true, onJob: () => {}, onPipeline: () => {},
+      onCompleted: () => {}, onNavigate: () => {}, onFailure: () => {},
+    },
+  })
+  assert.deepEqual(delays, [
+    JOB_POLL_INTERVAL_MS, JOB_POLL_INTERVAL_MS * 2, JOB_POLL_INTERVAL_MS * 3, JOB_POLL_INTERVAL_MS,
+    PIPELINE_POLL_INTERVAL_MS, PIPELINE_POLL_INTERVAL_MS * 2, PIPELINE_POLL_INTERVAL_MS * 3,
+    PIPELINE_POLL_INTERVAL_MS, COMPLETION_DISPLAY_MS,
+  ])
 })

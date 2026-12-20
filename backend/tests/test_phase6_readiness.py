@@ -268,7 +268,7 @@ def test_phase6_routes_return_safe_consistent_json_and_schedule_pipeline(tmp_pat
             assert pipeline_response.status_code==202 and pipeline_response.json()["status"]=="queued"
             assert duplicate.json()["id"]==pipeline_response.json()["id"] and len(queue.calls)==1
             assert wrong_owner.status_code==200 and wrong_owner.json()==[]
-            assert len(queue.calls[0])==4
+            assert len(queue.calls[0])==5
     asyncio.run(scenario())
 
 def test_startup_backfills_opaque_ids_for_existing_guest_rows(tmp_path):
@@ -344,7 +344,8 @@ def test_pipeline_initial_and_retry_propagate_context_to_recipe(tmp_path, monkey
         )
         run_id = created["id"]
 
-    pipeline_worker.run_pipeline(run_id, factory, app.state.settings)
+    from app.services.durable_work import execute_one
+    assert execute_one(factory, app.state.settings, ids["job"], "pipeline")
     with factory() as db:
         gen = db.query(RecipeGeneration).filter_by(job_id=ids["job"]).one()
         recipe = db.query(Recipe).filter_by(job_id=ids["job"]).one()
@@ -363,6 +364,9 @@ def test_pipeline_initial_and_retry_propagate_context_to_recipe(tmp_path, monkey
         run.status = "failed"
         run.stage = "failed"
         run.failed_stage = "recipe_generation"
+        from app.models import WorkItem
+        item = db.query(WorkItem).filter_by(job_id=ids["job"], kind="pipeline").one()
+        item.status = "failed"
         db.commit()
 
         retried = start_pipeline(
@@ -379,7 +383,8 @@ def test_pipeline_initial_and_retry_propagate_context_to_recipe(tmp_path, monkey
         )
         assert retried["status"] == "queued"
 
-    pipeline_worker.run_pipeline(run_id, factory, app.state.settings)
+    from app.services.durable_work import execute_one
+    assert execute_one(factory, app.state.settings, ids["job"], "pipeline")
     with factory() as db:
         gen = db.query(RecipeGeneration).filter_by(job_id=ids["job"]).one()
         recipe = db.query(Recipe).filter_by(job_id=ids["job"]).one()
